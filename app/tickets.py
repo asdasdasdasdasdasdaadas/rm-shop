@@ -158,6 +158,9 @@ async def receive_user_message(
     ticket_id = int(ticket["id"])
     msg = await db.add_ticket_message(ticket_id, "user", text)
     saved = await _save_message_files(int(msg["id"]), files)
+    from app import activity
+    activity.record_soon("support:message", "Написал в поддержку" if not created else "Открыл обращение",
+                         telegram_id=telegram_id, meta={"ticket": ticket_id, "length": len(text), "files": len(files)})
     ticket = await db.get_ticket(ticket_id)
     if ack_user and bot:
         try:
@@ -191,7 +194,9 @@ async def receive_admin_reply(
     ticket_id: int,
     body: str,
     attachments: list[dict] | None = None,
+    admin_id: int | None = None,
 ) -> dict:
+    """admin_id: the admin's Telegram account when answered in the bot; None — from the web panel."""
     text = normalize_body(body)
     files = _prepare_uploads(attachments)
     if not text and not files:
@@ -202,6 +207,10 @@ async def receive_admin_reply(
     if ticket.get("status") == "closed":
         await db.set_ticket_status(ticket_id, "open")
     msg = await db.add_ticket_message(ticket_id, "admin", text, user_waiting=False)
+    from app import activity
+    activity.record_soon("support:reply", "Ответил в поддержке", actor="admin_bot" if admin_id else "admin",
+                         telegram_id=admin_id, target_id=int(ticket["telegram_id"]),
+                         meta={"ticket": ticket_id, "length": len(text), "files": len(files)})
     saved = await _save_message_files(int(msg["id"]), files)
     ticket = await db.get_ticket(ticket_id)
     if bot:

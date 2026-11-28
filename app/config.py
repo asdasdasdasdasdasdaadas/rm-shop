@@ -167,6 +167,7 @@ class Settings(BaseSettings):
     vpn_report_cooldown_sec: int = 900
     backup_keep_days: int = 14
     billing_events_keep_days: int = 14
+    activity_log_keep_days: int = 90
 
     @property
     def admin_id_set(self) -> set[int]:

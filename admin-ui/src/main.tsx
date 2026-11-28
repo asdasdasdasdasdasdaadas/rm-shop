@@ -68,6 +68,7 @@ import {
   ChevronRight,
   Loader2,
   Wallet,
+  ScrollText,
 } from "lucide-react";
 import { OverviewPage } from "@/pages/overview";
 // Every other section is its own file, fetched when first opened (or when its menu item is hovered).
@@ -105,7 +106,8 @@ const users = section(() => import("@/pages/users")),
   communications = section(() => import("@/pages/communications")),
   experiments = section(() => import("@/pages/experiments")),
   support = section(() => import("@/pages/support")),
-  expensesPage = section(() => import("@/pages/expenses"));
+  expensesPage = section(() => import("@/pages/expenses")),
+  activityPage = section(() => import("@/pages/activity"));
 const UsersPage = users.page("UsersPage"),
   FinancePage = finance.page("FinancePage"),
   StatisticsPage = statistics.page("StatisticsPage"),
@@ -118,11 +120,12 @@ const UsersPage = users.page("UsersPage"),
   BroadcastPage = communications.page("BroadcastPage"),
   ExperimentsPage = experiments.page("ExperimentsPage"),
   SupportPage = support.page("SupportPage"),
-  ExpensesPage = expensesPage.page("ExpensesPage");
+  ExpensesPage = expensesPage.page("ExpensesPage"),
+  ActivityPage = activityPage.page("ActivityPage");
 const PRELOAD: Record<string, () => Promise<unknown>> = {
   statistics: statistics.get, users: users.get, finance: finance.get, settings: settingsPage.get,
   ads: marketing.get, referrals: marketing.get, broadcast: communications.get, experiments: experiments.get,
-  tickets: support.get, expenses: expensesPage.get, orders: records.get, billing: records.get, messages: records.get, ton: records.get, backups: records.get,
+  tickets: support.get, expenses: expensesPage.get, activity: activityPage.get, orders: records.get, billing: records.get, messages: records.get, ton: records.get, backups: records.get,
 };
 import "./theme.css";
 // Telegram-settings style: every section gets its own coloured tile.
@@ -130,7 +133,7 @@ const TILE: Record<string, string> = {
   statistics: "#3e88f7", overview: "#5856d6", users: "#2fb46a", tickets: "#ff9500",
   finance: "#22975a", orders: "#34aadc", ton: "#30a1f5", billing: "#8e8e93",
   referrals: "#ff2d55", ads: "#af52de", broadcast: "#007aff", experiments: "#32ade6",
-  expenses: "#ff3b30", messages: "#ff9f0a", settings: "#636366", backups: "#a2845e",
+  expenses: "#ff3b30", messages: "#ff9f0a", settings: "#636366", backups: "#a2845e", activity: "#5ac8fa",
 };
 const sections = [
   {
@@ -230,6 +233,13 @@ const sections = [
     description: "Проверяйте сообщения, ошибки и повторные отправки",
     group: "Коммуникации",
     icon: MessagesSquare,
+  },
+  {
+    id: "activity",
+    label: "Логи активности",
+    description: "События пользователей и действия администраторов",
+    group: "Управление",
+    icon: ScrollText,
   },
   {
     id: "settings",
@@ -639,6 +649,9 @@ function Workspace({
       break;
     case "expenses":
       page = <ExpensesPage />;
+      break;
+    case "activity":
+      page = <ActivityPage />;
       break;
     case "backups":
       page = <BackupsPage />;

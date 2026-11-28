@@ -1959,7 +1959,8 @@ async def body_limit_middleware(request: web.Request, handler):
 
 def build_web_app() -> web.Application:
     settings = get_settings()
-    app = web.Application(client_max_size=BODY_LIMIT_ADMIN, middlewares=[body_limit_middleware])
+    from app.activity import admin_activity_middleware
+    app = web.Application(client_max_size=BODY_LIMIT_ADMIN, middlewares=[body_limit_middleware, admin_activity_middleware])
     app.router.add_get("/health", health)
     app.router.add_post("/webhooks/cispay", cispay_webhook)
     app.router.add_get("/webhooks/node-logs/watch", node_logs_watch)

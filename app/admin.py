@@ -310,6 +310,22 @@ async def api_revenue_metrics(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data}, dumps=_iso_json)
 
 
+async def api_activity(request: web.Request) -> web.Response:
+    """«Логи активности»: the bot, the cabinet, payments, support and admin actions, newest first."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import activity
+    q = request.query
+    try:
+        data = await activity.listing(str(q.get("user") or ""), str(q.get("group") or ""), str(q.get("kind") or ""),
+                                      str(q.get("from") or ""), str(q.get("to") or ""), int(q.get("page") or 1),
+                                      int(q.get("limit") or 50), str(q.get("order") or "desc"))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **data}, dumps=_iso_json)
+
+
 async def api_dashboard(request: web.Request) -> web.Response:
     """«Дашборд»: people by access, and the money for a period by day, week, month or year."""
     denied = _need_auth(request)
@@ -1355,6 +1371,9 @@ async def api_ticket_act(request: web.Request) -> web.Response:
     try:
         if action == "close":
             ticket = await close_ticket(bot, ticket_id)
+            from app import activity
+            activity.record_soon("support:close", "Закрыл обращение", actor="admin",
+                                 target_id=int(ticket["telegram_id"]), meta={"ticket": ticket_id})
         else:
             from app.tickets import set_typing
             set_typing(ticket_id, False)
@@ -3756,6 +3775,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/finance/metrics", api_revenue_metrics)
     app.router.add_get("/admin/api/finance/fees/cispay", api_cispay_fees)
     app.router.add_get("/admin/api/dashboard", api_dashboard)
+    app.router.add_get("/admin/api/activity", api_activity)
     app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)

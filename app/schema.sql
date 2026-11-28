@@ -1521,3 +1521,19 @@ CREATE TABLE IF NOT EXISTS lead_scores (
     PRIMARY KEY (day, kind, telegram_id)
 );
 CREATE INDEX IF NOT EXISTS lead_scores_user_idx ON lead_scores (telegram_id, day);
+
+-- «Логи активности» (app/activity.py): what people do in the bot (commands, buttons, messages) and what admins do
+-- in the panel and in support. Cabinet screens and invoices come from user_events. Kept activity_log_keep_days.
+CREATE TABLE IF NOT EXISTS activity_log (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    actor TEXT NOT NULL,          -- user | admin (the web panel) | admin_bot (an admin in Telegram)
+    telegram_id BIGINT,           -- who did it; NULL for the web panel
+    target_id BIGINT,             -- whom it was about, for admin actions
+    kind TEXT NOT NULL,           -- command:/start, callback:buy, message, admin:balance …
+    title TEXT NOT NULL,
+    meta JSONB
+);
+CREATE INDEX IF NOT EXISTS activity_log_at_idx ON activity_log (at DESC);
+CREATE INDEX IF NOT EXISTS activity_log_user_idx ON activity_log (telegram_id, at DESC);
+CREATE INDEX IF NOT EXISTS activity_log_target_idx ON activity_log (target_id, at DESC) WHERE target_id IS NOT NULL;

@@ -82,6 +82,13 @@ async def stale_records_loop() -> None:
                 logger.info("Удалены закрытые обращения старше месяца: %s", old_tickets)
         except Exception:
             logger.exception("Очистка закрытых обращений не удалась")
+        try:
+            from app import activity
+            old_log = await activity.purge(get_settings().activity_log_keep_days)
+            if old_log:
+                logger.info("Удалены старые логи активности: %s", old_log)
+        except Exception:
+            logger.exception("Очистка логов активности не удалась")
         await asyncio.sleep(interval)
 
 
@@ -148,6 +155,9 @@ async def main() -> None:
     dp.message.outer_middleware(LegalNoticeInteractionMiddleware())
     dp.callback_query.outer_middleware(LegalNoticeInteractionMiddleware())
     dp.callback_query.outer_middleware(ReminderClickMiddleware())
+    from app.activity import ActivityMiddleware
+    dp.message.outer_middleware(ActivityMiddleware())   # «Логи активности»
+    dp.callback_query.outer_middleware(ActivityMiddleware())
     dp["rw"] = rw
     dp["rp"] = rp
     from app.widgets import UPDATE_TYPES as WIDGET_UPDATES, WidgetQueryMiddleware

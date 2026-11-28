@@ -171,7 +171,7 @@ async def ticket_from_chat(message: Message) -> None:
         widgets_more.stop_reply(uid)
         if uid in get_settings().admin_id_set:
             try:
-                await receive_admin_reply(message.bot, reply_to, text, files)
+                await receive_admin_reply(message.bot, reply_to, text, files, admin_id=uid)
             except (KeyError, ValueError) as exc:
                 await message.answer(f"Ответ не отправлен: {exc}")
                 return

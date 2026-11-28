@@ -84,7 +84,7 @@ class QueryTest(unittest.IsolatedAsyncioTestCase):
         with patch('app.config.get_settings', return_value=settings()), \
                 patch('app.tickets.receive_admin_reply', AsyncMock()) as reply:
             await handler.ticket_from_chat(message)
-        reply.assert_awaited_once_with(message.bot, 9, 'Перезагрузите приложение', [])
+        reply.assert_awaited_once_with(message.bot, 9, 'Перезагрузите приложение', [], admin_id=1)
         self.assertIn('#9', message.answer.await_args.args[0])
         self.assertIsNone(more.reply_target(1))
 
