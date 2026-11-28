@@ -2361,6 +2361,31 @@ async def save_pay_order(
         amount_kop,
     )
     await track_checkout(telegram_id, payment_id, pay_url)
+    await add_user_event(telegram_id, "checkout", {"order_id": order_id, "method": method, "plan": plan_code,
+                                                   "rub": int(amount_kop or 0) // 100})
+
+
+USER_EVENT_KINDS = {"checkout", "pay_failed", "bot_buy", "cab_topup", "cab_method", "cab_paychoice", "cab_plus",
+                    "cab_autopay", "cab_promise"}
+
+
+async def add_user_event(telegram_id: int, kind: str, meta: dict | None = None, *, dedupe_minutes: int = 0) -> bool:
+    """One signal of a purchase decision; with dedupe_minutes a repeat of the same kind that soon is skipped.
+    Never raises: statistics must not break a payment."""
+    if kind not in USER_EVENT_KINDS:
+        raise ValueError("Unknown user event")
+    try:
+        status = await _pool_req().execute(
+            """INSERT INTO user_events (telegram_id, kind, meta)
+               SELECT $1, $2, $3::jsonb
+               WHERE $4::int <= 0 OR NOT EXISTS (
+                   SELECT 1 FROM user_events WHERE telegram_id = $1 AND kind = $2
+                     AND created_at > NOW() - make_interval(mins => $4::int))""",
+            int(telegram_id), kind, json.dumps(meta, ensure_ascii=False) if meta else None, int(dedupe_minutes))
+        return str(status).endswith(" 1")
+    except Exception:
+        logging.getLogger(__name__).warning("Событие %s не записано", kind, exc_info=True)
+        return False
 
 
 async def track_checkout(telegram_id: int, payment_id: str | None = None, pay_url: str | None = None) -> None:

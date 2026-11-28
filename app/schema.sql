@@ -1492,3 +1492,32 @@ CREATE TABLE IF NOT EXISTS stats_tracking (
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 INSERT INTO stats_tracking (key) VALUES ('sub_opened') ON CONFLICT (key) DO NOTHING;
+
+-- Repeatable signals of a purchase decision (opened top-up, invoices, failed payments), kept for good:
+-- pay_orders forget unpaid invoices after a week, these do not. Older invoices are copied once on first boot.
+CREATE TABLE IF NOT EXISTS user_events (
+    id BIGSERIAL PRIMARY KEY,
+    telegram_id BIGINT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    meta JSONB
+);
+CREATE INDEX IF NOT EXISTS user_events_user_idx ON user_events (telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS user_events_kind_idx ON user_events (kind, created_at);
+INSERT INTO user_events (telegram_id, kind, created_at, meta)
+SELECT telegram_id, 'checkout', created_at,
+       jsonb_build_object('order_id', order_id, 'method', method, 'rub', COALESCE(amount_kop, 0) / 100, 'plan', plan_code)
+FROM pay_orders WHERE NOT EXISTS (SELECT 1 FROM stats_tracking WHERE key = 'user_events');
+INSERT INTO stats_tracking (key) VALUES ('user_events') ON CONFLICT (key) DO NOTHING;
+
+-- The purchase-intent and renewal-risk scores of every scored person, once a Moscow day:
+-- lets the admin check how often «горячие» really paid and «высокий риск» really stopped.
+CREATE TABLE IF NOT EXISTS lead_scores (
+    day DATE NOT NULL,
+    kind TEXT NOT NULL,
+    telegram_id BIGINT NOT NULL,
+    score INT NOT NULL,
+    level TEXT NOT NULL,
+    PRIMARY KEY (day, kind, telegram_id)
+);
+CREATE INDEX IF NOT EXISTS lead_scores_user_idx ON lead_scores (telegram_id, day);

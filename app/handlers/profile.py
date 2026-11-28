@@ -95,6 +95,7 @@ async def buy_menu(callback: CallbackQuery, rw: RemnawaveClient) -> None:
     if not await gate_or_continue(callback):
         return
     await ack(callback)
+    await db.add_user_event(callback.from_user.id, "bot_buy", dedupe_minutes=10)
     settings = get_settings()
     text = (
         "<b>Пополнение баланса</b>\n\n"

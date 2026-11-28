@@ -2547,6 +2547,8 @@
     timers.splice(0).forEach(clearTimeout);
     clearInterval(support.poll);
   }
+  // Payment screens are purchase-intent signals in the admin «Лиды» (the server keeps one per 10 minutes).
+  const INTENT_SCREENS = new Set(["topup", "method", "paychoice", "plus", "autopay", "promise"]);
   function go(key, params = {}, dir = "f") {
     if (!SCR[key]) return;
     if (sheetEl) { sheetEl.remove(); sheetEl = null; }
@@ -2573,6 +2575,7 @@
     sparkle(el);
     counts(el);
     if (SCR[key].on) SCR[key].on(el, params);
+    if (INTENT_SCREENS.has(key) && me && me.user) post("/api/intent-event", { screen: key }).catch(() => {});
     syncBack();
   }
   function back() {

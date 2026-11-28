@@ -60,7 +60,9 @@ import {
   PauseCircle,
   Minus,
   Plus,
+  History as HistoryIcon,
 } from "lucide-react";
+import { UserTimeline } from "./leads";
 import { billKinds, messageKinds } from "./records";
 import { attemptsSummary, friendsSummary, inviteTries, paymentSummary, realPaidSummary } from "@/lib/contracts.mjs";
 import {
@@ -218,6 +220,12 @@ export function UsersPage() {
       "#users" + (qs(values) ? "?" + qs(values) : ""),
     );
   }, [values]);
+  useEffect(() => {
+    if (!values.open || !rows.length) return;
+    const found = rows.find((r: Data) => String(r.telegram_id) === String(values.open));
+    if (found) setUser(found);
+    setValues(({ open: _open, ...rest }) => rest);
+  }, [rows, values.open]);
   const closeUser = () => {
     if (userDirty)
       confirm({
@@ -335,12 +343,12 @@ export function UsersPage() {
           <SlidersHorizontal />
           Фильтры
           {Object.keys(values).filter(
-            (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label"].includes(k),
+            (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label", "lead_label", "open"].includes(k),
           ).length > 0 && (
             <Badge variant="secondary">
               {
                 Object.keys(values).filter(
-                  (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label"].includes(k),
+                  (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label", "lead_label", "open"].includes(k),
                 ).length
               }
             </Badge>
@@ -363,6 +371,7 @@ export function UsersPage() {
                 resource.data.total > 500 ||
                 !!values.funnel_step ||
                 !!values.churn ||
+                !!values.lead ||
                 resource.loading ||
                 !!resource.error
               }
@@ -395,7 +404,7 @@ export function UsersPage() {
       </div>
       <div className="flex flex-wrap gap-2">
         {Object.entries(values)
-          .filter(([k, v]) => v && !["churn_days", "churn_source", "churn_label"].includes(k))
+          .filter(([k, v]) => v && !["churn_days", "churn_source", "churn_label", "lead_label", "open"].includes(k))
           .map(([k, v]) => {
             const f = filters.find((f) => f.key === k);
             return (
@@ -407,6 +416,7 @@ export function UsersPage() {
                   const next = { ...values };
                   delete next[k];
                   if (k === "churn") ["churn_days", "churn_source", "churn_label"].forEach((x) => delete next[x]);
+                  if (k === "lead") delete next.lead_label;
                   apply(next);
                 }}
               >
@@ -417,11 +427,13 @@ export function UsersPage() {
                       sort: "Сортировка",
                       funnel_step: "Этап воронки",
                       churn: "Почему ушли",
+                      lead: "Лиды",
                     } as Data
                   )[k] ||
                   k}
                 :{" "}
                 {(k === "churn" && values.churn_label) ||
+                  (k === "lead" && values.lead_label) ||
                   f?.options?.find(([key]) => key === v)?.[1] ||
                   sort.find(([key]) => k === "sort" && key === v)?.[1] ||
                   String(v)}
@@ -1011,6 +1023,7 @@ function UserDetail({
           {([
             ["summary", "Основное", <UserIcon key="u" />],
             ["devices", "Устройства", <Smartphone key="d" />],
+            ["events", "История", <HistoryIcon key="e" />],
             ["history", "Операции", <Receipt key="r" />],
             ["bot-messages", "Сообщения", <MessageSquare key="m" />],
             ["message", "Написать", <SendIcon key="s" />],
@@ -1313,6 +1326,9 @@ function UserDetail({
             ))}
           </Accordion>
         )}
+        <TabsContent value="events" className="pt-4">
+          {tab === "events" && <UserTimeline telegramId={u.telegram_id} />}
+        </TabsContent>
         <TabsContent value="bot-messages" className="pt-4">
           <UserBotMessages telegramId={u.telegram_id} />
         </TabsContent>

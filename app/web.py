@@ -877,6 +877,25 @@ async def api_frog_event(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "kept": kept})
 
 
+_CAB_INTENT_SCREENS = {"topup", "method", "paychoice", "plus", "autopay", "promise"}
+
+
+async def api_intent_event(request: web.Request) -> web.Response:
+    """The cabinet opened a payment screen: a purchase-intent signal for «Лиды» and the client's history."""
+    telegram_id, denied = await _require_tg(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return json_error("Некорректное событие", 400)
+    screen = body.get("screen") if isinstance(body, dict) else None
+    if not isinstance(screen, str) or screen not in _CAB_INTENT_SCREENS:
+        return json_error("Некорректное событие", 400)
+    kept = await db.add_user_event(telegram_id, "cab_" + screen, dedupe_minutes=10)
+    return web.json_response({"ok": True, "kept": kept})
+
+
 async def api_onboarding_event(request: web.Request) -> web.Response:
     telegram_id, denied = await _require_tg(request)
     if denied:
@@ -1037,6 +1056,7 @@ async def api_invoice(request: web.Request) -> web.Response:
             provider_token="",
         )
         await db.track_checkout(telegram_id, pay_url=link)
+        await db.add_user_event(telegram_id, "checkout", {"method": "stars", "plan": code})
         return web.json_response({"ok": True, "invoice_url": link})
     return json_error("Неизвестный способ оплаты")
 
@@ -1707,6 +1727,9 @@ async def _notify_payment_failed(bot: Bot, order: dict, event: dict) -> None:
     """One «Оплата не прошла» card per order; an expired invoice (the buyer just left) sends nothing."""
     if not await db.claim_order_fail_notice(order["order_id"]):
         return
+    await db.add_user_event(int(order["telegram_id"]), "pay_failed",
+                            {"order_id": order["order_id"], "method": order.get("method"),
+                             "rub": int(order.get("amount_kop") or 0) // 100})
     from aiogram.exceptions import TelegramForbiddenError
     from app.widgets_more import fail_text, send_fail_widget
     uid = int(order["telegram_id"])
@@ -1960,6 +1983,7 @@ def build_web_app() -> web.Application:
         app.router.add_get("/api/avatar", api_avatar)
         app.router.add_post("/api/trial", api_trial)
         app.router.add_post("/api/onboarding-event", api_onboarding_event)
+        app.router.add_post("/api/intent-event", api_intent_event)
         app.router.add_post("/api/frog-event", api_frog_event)
         app.router.add_post("/api/invitation-card-event", api_invitation_card_event)
         app.router.add_post("/api/invoice", api_invoice)

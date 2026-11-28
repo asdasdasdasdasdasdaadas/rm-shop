@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from html import escape
@@ -286,6 +286,39 @@ async def api_churn(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data})
 
 
+def _iso_json(o) -> str:
+    def default(v):
+        if isinstance(v, datetime):
+            return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
+        if isinstance(v, date):
+            return v.isoformat()
+        return str(v)
+    return json.dumps(o, default=default, ensure_ascii=False)
+
+
+async def api_leads(request: web.Request) -> web.Response:
+    """«Лиды»: purchase intent of non-payers and renewal risk of payers, each with its signals."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import leads
+    return web.json_response({"ok": True, **await leads.overview()}, dumps=_iso_json)
+
+
+async def api_user_timeline(request: web.Request) -> web.Response:
+    """«История» in the client card: every known event, newest first, and the person's score."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import leads, timeline
+    telegram_id = int(request.match_info["telegram_id"])
+    try:
+        data = await timeline.events(telegram_id)
+    except LookupError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=404)
+    return web.json_response({"ok": True, **data, "score": await leads.for_user(telegram_id)}, dumps=_iso_json)
+
+
 async def api_revenue_forecast(request: web.Request) -> web.Response:
     denied = _need_auth(request)
     if denied:
@@ -383,6 +416,15 @@ async def api_users(request: web.Request) -> web.Response:
                                                str(request.query.get("churn_source") or "all"))
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    lead = str(request.query.get("lead") or "")
+    if lead:
+        # «Лиды» → the people of one group (hot / warm / cold, high / mid / low risk; app/leads.py).
+        from app import leads
+        try:
+            ids = await leads.ids_for(lead)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        extra["ids"] = [i for i in ids if i in set(extra["ids"])] if extra.get("ids") is not None else ids
     try:
         items, total = await db.admin_list_users(q, limit, (page - 1) * limit, extra)
     except ValueError:
@@ -3659,6 +3701,8 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/statistics/winback", api_winback_statistics)
     app.router.add_get("/admin/api/statistics", api_statistics)
     app.router.add_get("/admin/api/statistics/churn", api_churn)
+    app.router.add_get("/admin/api/statistics/leads", api_leads)
+    app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)
     app.router.add_post("/admin/api/users/{telegram_id}/devices/{device_id}/reissue", api_device_reissue)
