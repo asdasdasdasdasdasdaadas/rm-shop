@@ -1076,3 +1076,8 @@ tbody tr:nth-child(odd) .adm-funnel-bar { background: var(--background); }
 .adm-tl li.good div > span { color: #187a43; }
 :root[data-theme="dark"] .adm-tl li.good div > span { color: #5fd892; }
 .adm-tl li.g-msg div > span { color: var(--muted-foreground); }
+
+/* Finance «Метрики»: cohort heat map */
+.adm-cohorts td.adm-heat { min-width: 58px; border-left: 2px solid var(--card); }
+.adm-cohorts td.adm-heat.muted { opacity: .55; }
+.adm-cohorts tbody tr:nth-child(odd) td.adm-heat { border-left-color: var(--secondary); }

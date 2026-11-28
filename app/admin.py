@@ -296,6 +296,19 @@ def _iso_json(o) -> str:
     return json.dumps(o, default=default, ensure_ascii=False)
 
 
+async def api_revenue_metrics(request: web.Request) -> web.Response:
+    """Finance «Метрики»: MRR, ARPPU, LTV, churn and payer cohorts for all money or one currency."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import revenue
+    try:
+        data = await revenue.overview(str(request.query.get("currency") or "all"), str(request.query.get("grain") or "month"))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **data}, dumps=_iso_json)
+
+
 async def api_leads(request: web.Request) -> web.Response:
     """«Лиды»: purchase intent of non-payers and renewal risk of payers, each with its signals."""
     denied = _need_auth(request)
@@ -3702,6 +3715,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/statistics", api_statistics)
     app.router.add_get("/admin/api/statistics/churn", api_churn)
     app.router.add_get("/admin/api/statistics/leads", api_leads)
+    app.router.add_get("/admin/api/finance/metrics", api_revenue_metrics)
     app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)
