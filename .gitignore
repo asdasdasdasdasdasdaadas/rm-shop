@@ -15,3 +15,7 @@ backups/*.gz
 .vscode/
 
 admin-ui/node_modules/
+
+# Local: Claude tooling and business reports from the production database (the repo is public)
+.claude/
+reports/
