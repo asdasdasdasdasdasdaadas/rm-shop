@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     story_share_text: str = "VPN: сутки только за свои устройства. Подключайтесь в боте."
     story_check_minutes: int = 30
     trust_enabled: bool = True
+    # «Сутки в долг»: the first time the balance runs out, the VPN stays on a day, taken from the next top-up.
+    debt_day_enabled: bool = True
     welcome_tariff_enabled: bool = True
     welcome_support_enabled: bool = False
     cabinet_price_enabled: bool = True
@@ -349,6 +351,7 @@ SHOP_KEYS = frozenset(
         "story_share_text",
         "story_check_minutes",
         "trust_enabled",
+        "debt_day_enabled",
         "welcome_tariff_enabled",
         "welcome_support_enabled",
         "cabinet_price_enabled",

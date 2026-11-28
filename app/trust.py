@@ -145,15 +145,18 @@ async def collect_due_trusts(bot) -> None:
         amount = int(loan["amount"] or 0)
         try:
             await db.collect_trust_loan(int(loan["id"]), tg_id, amount)
+            debt_day = loan.get("kind") == "debt_day"
             await db.log_billing_event(
                 tg_id,
                 "trust_collect",
                 source="cron",
                 amount=-abs(amount),
-                note="Списание обещанного платежа",
+                note="Списание суток в долг" if debt_day else "Списание обещанного платежа",
             )
         except Exception:
             continue
+        if debt_day:
+            continue  # «мало баланса» follows in the same run when the VPN switches off: no second message
         if bot:
             try:
                 await send_funnel_message(bot,

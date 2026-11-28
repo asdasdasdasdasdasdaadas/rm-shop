@@ -224,6 +224,11 @@ def markup(button_ids: list[str], telegram_id: int, token: str | None = None, gi
             else:
                 rows.append([screen(label, "topup", item)])
         elif action_id == "topup_quick":
+            # «⚡ Оплатить 50 ₽ через СБП» first: the invoice right in the chat (app/quick_pay.py).
+            from app.quick_pay import button as sbp_button
+            sbp = sbp_button(int(telegram_id)) if telegram_id else None
+            if sbp is not None:
+                rows.append([sbp])
             # Two ready amounts side by side; the cabinet opens on the top-up with it chosen (card, SBP, Stars).
             if bonus:
                 # «+3 дня за первую оплату» is on: the second button is the bonus amount.
@@ -323,11 +328,15 @@ def quick_amounts() -> list[int]:
     return [low] if month <= low else [low, month]
 
 
-def render_text(text: str, telegram_id: int, first_name: str | None, *, gift_days: int | None = None) -> str:
+def render_text(text: str, telegram_id: int, first_name: str | None, *, gift_days: int | None = None,
+                trial: tuple[int, int] | None = None) -> str:
+    """trial: (days, rub) of this person's start gift for {trial_days} / {trial_rub}; the settings' by default."""
     from app.config import get_settings
-    from app.texts import rub_text
+    from app.texts import days_text, rub_text
 
     settings = get_settings()
+    trial_days, trial_rub = trial or (int(settings.trial_days or 0),
+                                      max(0, int(settings.trial_days or 0)) * max(1, int(settings.vpn_day_price_rub or 1)))
     when = ""
     try:
         from app.referral_terms import referral_terms
@@ -347,6 +356,8 @@ def render_text(text: str, telegram_id: int, first_name: str | None, *, gift_day
         "gift_days": gift_label(gift_days),
         "min_topup": f"{max(1, int(settings.balance_topup_min or 50))} ₽",
         "month": rub_text(max(1, int(settings.vpn_day_price_rub)) * 30),
+        "trial_days": days_text(trial_days),
+        "trial_rub": rub_text(trial_rub),
     })
     try:
         return str(text or "").format_map(values)
@@ -445,7 +456,7 @@ async def default_graph() -> dict:
         return value or "Напишите текст сообщения."
 
     try:
-        gift_text = trial_nudge_text("{name}", already_granted=False)
+        gift_text = trial_nudge_text("{name}", already_granted=False, template=True)
     except Exception:
         gift_text = tx("trial_nudge")
     pay_on = await _flag("payment_nudge", True)
@@ -722,7 +733,13 @@ async def _send_step(bot, step: dict, prev_id: str | None, skip: list[int]) -> t
                     valid_days=INSURANCE_VALID_DAYS if step["id"] == INSURANCE_STEP else None)
                 if gift_id is None:
                     continue
-            body = render_text(text, uid, row.get('first_name'), gift_days=gift_days)
+            trial = None
+            if "{trial_" in str(text or ""):
+                from app import gift_test
+                from app.config import get_settings
+                days = await gift_test.gift_days(uid)
+                trial = (days, days * max(1, int(get_settings().vpn_day_price_rub or 1)))
+            body = render_text(text, uid, row.get('first_name'), gift_days=gift_days, trial=trial)
             promise = False
             if wants_promise:
                 from app.trust import promise_available

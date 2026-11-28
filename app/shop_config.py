@@ -119,6 +119,7 @@ def validate_shop(body: dict) -> dict:
     out["referral_payout_min"] = 2000
     out["story_reward_enabled"] = False
     out["trust_enabled"] = bool(body.get("trust_enabled"))
+    out["debt_day_enabled"] = bool(body.get("debt_day_enabled", get_settings().debt_day_enabled))
     out["welcome_tariff_enabled"] = bool(body.get("welcome_tariff_enabled", True))
     out["welcome_support_enabled"] = bool(body.get("welcome_support_enabled", False))
     out["cabinet_price_enabled"] = bool(body.get("cabinet_price_enabled", True))
@@ -239,6 +240,7 @@ def snapshot() -> dict:
             "story_share_text": s.story_share_text,
             "story_check_minutes": s.story_check_minutes,
             "trust_enabled": s.trust_enabled,
+            "debt_day_enabled": s.debt_day_enabled,
             "welcome_tariff_enabled": s.welcome_tariff_enabled,
             "welcome_support_enabled": s.welcome_support_enabled,
             "cabinet_price_enabled": s.cabinet_price_enabled,

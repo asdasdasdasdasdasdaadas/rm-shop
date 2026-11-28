@@ -124,6 +124,40 @@ async def resume_payment(callback: CallbackQuery, rp: CISPayClient | None) -> No
             reply_markup=payment_nudge_keyboard(label="Создать новый счёт"))
 
 
+@router.callback_query(F.data.startswith("sbp:"))
+async def quick_sbp(callback: CallbackQuery, rp: CISPayClient | None) -> None:
+    """«⚡ Оплатить 50 ₽ через СБП» under a money reminder: the invoice right here, without the cabinet."""
+    if not await gate_or_continue(callback):
+        return
+    from app import quick_pay
+    try:
+        rub = int(callback.data.split(":", 1)[1])
+    except (TypeError, ValueError):
+        rub = 0
+    try:
+        url = await quick_pay.sbp_invoice(rp, callback.from_user.id, rub)
+    except ValueError as exc:
+        await ack(callback)
+        await answer_funnel(callback.message, f"{exc}. Пополнить можно в кабинете:",
+            reply_markup=payment_nudge_keyboard(label="Пополнить баланс"))
+        return
+    except Exception:
+        logger.exception("Счёт СБП из чата не создался %s", callback.from_user.id)
+        await ack(callback)
+        await answer_funnel(callback.message, "Не получилось создать счёт. Попробуйте в кабинете:",
+            reply_markup=payment_nudge_keyboard(label="Пополнить баланс"))
+        return
+    await ack(callback)
+    await answer_funnel(callback.message,
+        f"Счёт на <b>{rub_text(rub)}</b> готов. Нажмите «Оплатить» — откроется приложение банка. "
+        "VPN включится сам, как только деньги придут.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"Оплатить {rub_text(rub)}", url=url, style="success")],
+            [InlineKeyboardButton(text="Другая сумма или способ", callback_data="buy")],
+        ]))
+
+
 @router.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery) -> None:
     if await db.flag_on("maintenance"):

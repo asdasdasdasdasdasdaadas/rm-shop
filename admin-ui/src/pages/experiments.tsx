@@ -291,6 +291,12 @@ export function ExperimentsPage() {
       "Половина новых пользователей получит стартовый подарок на баланс сразу, без кнопки «Забрать подарок». Дни начнут тратиться только после первого подключения.",
     stop: "Все новые снова будут забирать подарок кнопкой. Результаты останутся здесь.",
   });
+  const giftLen = useBuiltinTest("gift-test", {
+    title: "Длина подарка",
+    start:
+      "Половина новых пользователей получит стартовый подарок на 7 дней вместо обычного. Группа и число дней закрепляются навсегда. Главное мерило — оплатили за 21 день.",
+    stop: "Все новые снова получат обычный подарок. Те, кому уже обещали неделю, её получат. Результаты останутся здесь.",
+  });
   const install = useBuiltinTest("install-test", {
     title: "Шаг установки",
     start:
@@ -367,6 +373,32 @@ export function ExperimentsPage() {
           { label: "Добавили устройство", value: (r) => num(r.device) },
           { label: "Подключили VPN", value: (r) => `${num(r.connected)} · ${pct(r.connected_pct)}` },
           { label: "Выручка", value: (r) => money(r.rub) },
+          { label: "₽ на человека", value: (r) => money(r.rub_per_user) },
+        ]}
+        verdicts={toVerdicts(item.verdicts)}
+      />
+    </TestCard>
+  );
+  const giftLenCard = (item: Data) => (
+    <TestCard
+      key={"gl" + item.started_at}
+      title={`Длина подарка: как сейчас или ${item.long_days || 7} дней`}
+      item={item}
+      facts={["Бот и кабинет", "50 / 50 новых пользователей", `оплаты за ${giftLen.resource.data?.window_days || 21} день`]}
+      onStop={() => giftLen.run("stop")}
+    >
+      <Compare
+        arms={item.arms || []}
+        main={{ label: "Оплатили", value: (r) => pct(r.conversion), share: (r) => Number(r.conversion || 0) }}
+        metrics={[
+          { label: "Людей", value: (r) => num(r.users) },
+          { label: "Прошло 21 день", value: (r) => num(r.matured) },
+          { label: "Забрали подарок", value: (r) => num(r.took_gift) },
+          { label: "Подключили VPN", value: (r) => `${num(r.connected)} · ${pct(r.connected_pct)}` },
+          { label: "Подарок закончился", value: (r) => num(r.gift_ended) },
+          { label: "Оплатили после конца", value: (r) => `${num(r.paid_after_end)} · ${pct(r.paid_after_end_pct)}` },
+          { label: "Выручка", value: (r) => money(r.rub) },
+          { label: "Роздано подарком", value: (r) => money(r.gift_rub) },
           { label: "₽ на человека", value: (r) => money(r.rub_per_user) },
         ]}
         verdicts={toVerdicts(item.verdicts)}
@@ -465,12 +497,13 @@ export function ExperimentsPage() {
     ...frog.items.map((i) => ({ at: i.started_at, running: !!i.running, node: frogCard(i) })),
     ...install.items.map((i) => ({ at: i.started_at, running: !!i.running, node: installCard(i) })),
     ...gift.items.map((i) => ({ at: i.started_at, running: !!i.running, node: giftCard(i) })),
+    ...giftLen.items.map((i) => ({ at: i.started_at, running: !!i.running, node: giftLenCard(i) })),
     ...items.map((i) => ({ at: i.started_at, running: !!i.running, node: messageCard(i) })),
   ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const running = all.filter((t) => t.running), done = all.filter((t) => !t.running);
   const shown = view === "running" ? running : done;
-  const loading = !data || !gift.resource.data || !install.resource.data || !frog.resource.data || !welcome.resource.data;
-  const error = resource.error || gift.resource.error || install.resource.error || frog.resource.error || welcome.resource.error;
+  const loading = !data || !gift.resource.data || !giftLen.resource.data || !install.resource.data || !frog.resource.data || !welcome.resource.data;
+  const error = resource.error || gift.resource.error || giftLen.resource.error || install.resource.error || frog.resource.error || welcome.resource.error;
 
   return (
     <div className="space-y-5">
@@ -492,6 +525,9 @@ export function ExperimentsPage() {
           {!install.current && install.resource.data && (
             <Button variant="outline" onClick={() => install.run("start")}>Тест шага установки</Button>
           )}
+          {!giftLen.current && giftLen.resource.data && (
+            <Button variant="outline" onClick={() => giftLen.run("start")}>Тест длины подарка</Button>
+          )}
           {!gift.current && gift.resource.data && (
             <Button variant="outline" onClick={() => gift.run("start")}>Тест стартового подарка</Button>
           )}
@@ -506,7 +542,7 @@ export function ExperimentsPage() {
         — все, а не только после нажатия кнопки. Предупреждения о балансе и неоплаченном счёте не тестируются.
       </p>
       {error ? (
-        <Failure message={error} retry={() => { void resource.reload(); void gift.resource.reload(); void install.resource.reload(); void frog.resource.reload(); void welcome.resource.reload(); }} />
+        <Failure message={error} retry={() => { void resource.reload(); void gift.resource.reload(); void giftLen.resource.reload(); void install.resource.reload(); void frog.resource.reload(); void welcome.resource.reload(); }} />
       ) : loading ? (
         <Loading />
       ) : !shown.length ? (

@@ -67,11 +67,13 @@ async def grant_if_auto(telegram_id: int) -> int | None:
         local = await db.get_user(telegram_id)
         if not trial_is_available(local) or await arm_of(telegram_id, local) != "auto":
             return None
+        from app import gift_test
         async with runtime.panel_cron_lock():
-            amount = trial_grant_rub()
+            amount = await gift_test.gift_rub(telegram_id, local) if trial_grant_rub() else 0
             after = await db.claim_trial_balance(telegram_id, amount)
             if after is None:
                 return None
+            await gift_test.mark_granted(telegram_id)
             await db.log_billing_event(telegram_id, "trial", source="auto", amount=amount, balance_after=after,
                                        note="Подарок сразу на балансе (A/B-тест)")
             await db._pool_req().execute(
@@ -82,10 +84,10 @@ async def grant_if_auto(telegram_id: int) -> int | None:
         return None
 
 
-def granted_text() -> str:
+def granted_text(gift_days: int | None = None) -> str:
     from app.config import get_settings
     from app.texts import days_text
-    days = days_text(get_settings().trial_days)
+    days = days_text(gift_days if gift_days is not None else get_settings().trial_days)
     return (f"🎁 <b>Подарок уже на балансе: {days} VPN.</b>\n\n"
             "Подключите устройство — дни начнут тратиться только после первого подключения.")
 

@@ -83,9 +83,10 @@ async def _notify_empty(bot: Bot | None, tg_id: int, price: int, warned: set[int
         if browser:
             body = f"{body}\n\n{notice_text('low_balance_browser')}"
         try:
+            from app.quick_pay import with_sbp
+            markup = with_autopay(balance_keyboard(promise=promise, browser=browser), await offer_ok(tg_id))
             await send_reminder(bot, tg_id, body, kind="low_balance", title="Мало баланса",
-                                reply_markup=with_autopay(balance_keyboard(promise=promise, browser=browser),
-                                                         await offer_ok(tg_id)), preserve=True)
+                                reply_markup=with_sbp(markup, tg_id), preserve=True)
             await db.log_bot_message(
                 kind="low_balance",
                 source="auto",
@@ -197,6 +198,13 @@ async def _bill_due_device(
             return "error"
     if await _subscription_grace(tg_id):
         return await _bill_due_device(rw, bot, item, price, True, warned, source=source, pause_note=GRACE_NOTE)
+    from app import debt_day
+    if await debt_day.take(tg_id, price) is not None:
+        # «Сутки в долг»: the day is lent once, so the second pass charges it (or switches off if it cannot).
+        result = await _bill_due_device(rw, bot, item, price, paused, warned, source=source)
+        if result == "extended":
+            await debt_day.notify(bot, tg_id, price)
+        return result
     try:
         await rw.disable_panel_user(panel_id)
     except RemnawaveError:
@@ -548,6 +556,17 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
             async with sem:
                 user_paused = paused or any(bool(item.get("billing_paused")) for item in devices)
                 ext, dis = await _decide_user_devices(devices, price, user_paused)
+                off = [item for item in dis if not item.get("reenable")]
+                if off and not user_paused and not await _subscription_grace(tg_id):
+                    from app import debt_day
+                    lend = price * len(off)
+                    if await debt_day.take(tg_id, lend) is not None:
+                        # «Сутки в долг»: the first empty balance lends a day instead of switching off.
+                        more, still = await _decide_user_devices(off, price, False)
+                        ext = ext + more
+                        dis = [item for item in dis if item.get("reenable")] + still
+                        if more:
+                            debts.append((tg_id, lend))
                 kept: list[dict] = []
                 if dis and any(not item.get("reenable") for item in dis) and await _subscription_grace(tg_id):
                     # «Подписка»: around the monthly charge the VPN stays on even when the balance is empty.
@@ -555,6 +574,7 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
                     dis = [item for item in dis if item.get("reenable")]
                 return ext, dis, user_paused, kept
 
+        debts: list[tuple[int, int]] = []
         keys = list(groups.items())
         decided: list[tuple[list[dict], list[dict], bool, list[dict]]] = []
         for part in _chunks(keys, 400):
@@ -583,6 +603,10 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
             rw, extend_grace, price=price, paused=True, source="cron", chunk=chunk, note=GRACE_NOTE
         )
         extended = extended_free + extended_pay + extended_grace
+        if debts:
+            from app import debt_day
+            for tg_id, lend in debts:
+                await debt_day.notify(bot, tg_id, lend)
         extend_mode = free_mode if extended_free else pay_mode
         if extended_free and extended_pay:
             extend_mode = f"{free_mode}/{pay_mode}"

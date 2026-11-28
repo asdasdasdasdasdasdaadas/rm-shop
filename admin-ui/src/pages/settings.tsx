@@ -98,6 +98,7 @@ const groups: Group[] = [
       { key: "trust_enabled", label: "Обещанный платёж", type: "switch", hint: "Доступ в долг на несколько дней, когда деньги кончились." },
       { key: "trust_days", label: "Срок", unit: "дней", type: "number", min: 1, max: 30, parent: "trust_enabled" },
       { key: "trust_fee_rub", label: "Комиссия", unit: "₽", type: "number", min: 0, parent: "trust_enabled" },
+      { key: "debt_day_enabled", label: "Сутки в долг", type: "switch", hint: "Когда баланс впервые кончился, VPN работает ещё сутки, а их цена вычитается из следующего пополнения. Один раз на человека, только тем, кто ещё не платил." },
       {
         key: "first_bonus_enabled",
         label: "Бонус за первую оплату",

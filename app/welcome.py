@@ -156,10 +156,10 @@ def _ic(key: str, fallback: str) -> str:
     return f'<tg-emoji emoji-id="{icon}">{fallback}</tg-emoji>' if icon else fallback
 
 
-def card_text(settings, *, granted: bool, trial_on: bool, referral_bonus: bool) -> str:
+def card_text(settings, *, granted: bool, trial_on: bool, referral_bonus: bool, gift_days: int | None = None) -> str:
     """Variant B of the welcome: who we are in a line, three short points, and the call to the button."""
     from html import escape
-    days = days_text(settings.trial_days)
+    days = days_text(gift_days if gift_days is not None else settings.trial_days)
     devices = max(1, int(getattr(settings, "max_devices", 5) or 5))
     lines = [f"<b>{escape(str(settings.brand_name))}</b>", "VPN прямо в Telegram — подключение за минуту", ""]
     lines.append(f"{_ic('connect', '⚡')} Телефон, компьютер и телевизор — до {devices} устройств")
@@ -227,11 +227,13 @@ async def send_welcome_continuation(message: Message, telegram_id: int, *, in_ch
         granted = await auto_gift.grant_if_auto(telegram_id)
     local = await db.get_user(telegram_id) or {}
     trial_on = trial_is_available(local)
-    days = days_text(settings.trial_days)
+    from app import gift_test
+    gift_days = await gift_test.gift_days(telegram_id, local) if (trial_on or granted is not None) else settings.trial_days
+    days = days_text(gift_days)
     name = (first_name or local.get("first_name") or "").strip() or "привет"
     if granted is not None:
         from app import auto_gift
-        parts = [notice_text("welcome_intro_hi_plain", name=name), auto_gift.granted_text()]
+        parts = [notice_text("welcome_intro_hi_plain", name=name), auto_gift.granted_text(gift_days)]
     elif trial_on:
         parts = [notice_text("welcome_intro_hi", name=name, days=days)]
     else:
@@ -259,7 +261,7 @@ async def send_welcome_continuation(message: Message, telegram_id: int, *, in_ch
                                                    "icon_custom_emoji_id": PINNED_ICONS.get("connect")})
             kb = kb.model_copy(update={"inline_keyboard": rows})
             caption = card_text(settings, granted=granted is not None, trial_on=trial_on and granted is None,
-                                referral_bonus=referral_bonus)
+                                referral_bonus=referral_bonus, gift_days=gift_days)
             if await _send_card(message, caption, kb):
                 await db.mark_legal_notice(telegram_id)
                 return caption

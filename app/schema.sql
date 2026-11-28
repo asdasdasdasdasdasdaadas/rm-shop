@@ -1450,3 +1450,24 @@ CREATE TABLE IF NOT EXISTS cabinet_visits (
 );
 CREATE INDEX IF NOT EXISTS cabinet_visits_user ON cabinet_visits (telegram_id, id DESC);
 CREATE INDEX IF NOT EXISTS cabinet_visits_started ON cabinet_visits (started_at);
+
+-- A/B test of the start gift's length (app/gift_test.py): as now (trial_days) against a week.
+CREATE TABLE IF NOT EXISTS gift_len_tests (
+    id BIGSERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    stopped_at TIMESTAMPTZ,
+    long_days INTEGER NOT NULL DEFAULT 7
+);
+CREATE TABLE IF NOT EXISTS gift_len_arms (
+    telegram_id BIGINT PRIMARY KEY REFERENCES users(telegram_id) ON DELETE CASCADE,
+    test_id BIGINT NOT NULL REFERENCES gift_len_tests(id) ON DELETE CASCADE,
+    arm TEXT NOT NULL CHECK (arm IN ('short','long')),
+    days INTEGER NOT NULL,
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    granted_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS gift_len_arms_test_idx ON gift_len_arms(test_id, arm);
+
+-- «Сутки в долг» (app/debt_day.py): when the balance first runs out, the VPN stays on for a day
+-- and that day is taken from the next top-up. The loan row says which kind it is.
+ALTER TABLE trust_loans ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promise';

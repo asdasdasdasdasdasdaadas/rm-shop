@@ -27,10 +27,12 @@ NUDGE_START_DELAY = 15
 NUDGE_BATCH = 80
 
 
-def trial_nudge_text(first_name: str | None, *, already_granted: bool) -> str:
+def trial_nudge_text(first_name: str | None, *, already_granted: bool, template: bool = False) -> str:
+    """template: leave {trial_rub} and {trial_days} for the funnel to fill per person (app/gift_test.py)."""
     settings = get_settings()
     name = first_name or "привет"
-    days = days_text(settings.trial_days)
+    days = "{trial_days}" if template else days_text(settings.trial_days)
+    gift_rub = "{trial_rub}" if template else rub_text(trial_grant_rub())
     if already_granted:
         extra = (
             "Подарок уже на балансе. Добавьте устройство в кабинете — "
@@ -38,7 +40,7 @@ def trial_nudge_text(first_name: str | None, *, already_granted: bool) -> str:
         )
     else:
         extra = (
-            f"Заберите подарок в личном кабинете — {rub_text(trial_grant_rub())} на {days}. "
+            f"Заберите подарок в личном кабинете — {gift_rub} на {days}. "
             "Нажмите «Принять подарок», и средства поступят на баланс."
         )
     return notice_text("trial_nudge", name=name, extra=extra)

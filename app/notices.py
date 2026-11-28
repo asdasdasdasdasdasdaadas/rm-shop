@@ -73,6 +73,9 @@ DEFAULT_NOTICES = {'paid_setup_nudge': '📱 Баланс пополнен — �
                  '\n'
                  'Откройте ссылку на компьютере и наведите камеру телефона на QR-код — или нажмите '
                  '«Войти через Telegram». Ник и пароль не нужны.',
+ 'debt_day': '🤝 <b>Баланс закончился, но VPN работает</b>\n\n'
+             'Даём сутки в долг, чтобы VPN не выключился в неудобный момент. {amount} вычтем из следующего '
+             'пополнения.\n\nБез пополнения VPN выключится завтра.',
  'low_balance_browser': 'Пополнить можно и с компьютера: кабинет открывается в браузере, без ника и пароля.',
  'broadcast_browser': '💻 <b>Кабинет теперь и в браузере</b>\n'
                       '\n'
@@ -229,6 +232,7 @@ NOTICE_FIELDS: list[dict[str, str]] = [
     {"key": "legal", "title": "Оферта и политика", "hint": ""},
     {"key": "profile_balance", "title": "Профиль", "hint": "{name} {balance} {price}"},
     {"key": "low_balance", "title": "Не хватает денег на сутки", "hint": "{price}"},
+    {"key": "debt_day", "title": "Сутки в долг: баланс кончился, VPN работает", "hint": "{amount}"},
     {"key": "cabinet_link", "title": "Запасная ссылка без VPN", "hint": "{url}"},
     {"key": "cabinet_login", "title": "Подтверждение входа на сайт", "hint": "{device} {time}"},
     {"key": "cabinet_login_ok", "title": "Вход на сайт подтверждён", "hint": "{device}"},

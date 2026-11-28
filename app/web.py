@@ -6,7 +6,6 @@ import logging
 import re
 import secrets
 import time
-import uuid
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
@@ -50,7 +49,7 @@ from app.remnawave import (
     panel_lease_until,
     username_taken,
 )
-from app.cispay import CISPayClient, CISPayError, kopecks, resolve_payment_method
+from app.cispay import CISPayClient, CISPayError, resolve_payment_method
 from app.sync import fetch_panel
 from app.notices import notice_text
 from app.texts import days_text, minutes_text, rub_text
@@ -396,13 +395,16 @@ def _trial_notice(
     devices: list,
     balance_rub: int,
     days_left: int,
+    gift: tuple[int, int] | None = None,
 ) -> dict | None:
+    """gift: (days, rub) of this person's start gift (app/gift_test.py may give a longer one)."""
     settings = get_settings()
     if trial_is_available(local, require_bot_start=False):
+        days, rub = gift or (settings.trial_days, trial_grant_rub())
         return {
             "kind": "claim" if local.get("bot_started_at") else "start_bot",
-            "rub": trial_grant_rub(),
-            "days": settings.trial_days,
+            "rub": rub,
+            "days": days,
         }
     if (
         local
@@ -689,6 +691,12 @@ async def api_me(request: web.Request) -> web.Response:
     )
     billable_raw = [item for item in raw_devices if not _is_router_device(item)]
     days_left, hours_left = balance_runway(local, raw_devices, balance_rub)
+    if trial_is_available(local, require_bot_start=False):
+        from app import gift_test
+        gift_days = await gift_test.gift_days(telegram_id, local)
+        gift = (gift_days, gift_days * max(1, int(settings.vpn_day_price_rub or 1)))
+    else:
+        gift = (settings.trial_days, trial_grant_rub())
     router_expire = (local or {}).get("router_expire_at") if local else None
     if router_expire is not None and getattr(router_expire, "tzinfo", None) is None:
         router_expire = router_expire.replace(tzinfo=timezone.utc)
@@ -721,11 +729,12 @@ async def api_me(request: web.Request) -> web.Response:
             "quiet_notifications": bool((local or {}).get("quiet_notifications")),
             "trial_available": trial_is_available(local),
             "bot_start_url": f"https://t.me/{settings.bot_username}?start=gift",
-            "trial_days": settings.trial_days,
-            "trial_rub": trial_grant_rub(),
+            "trial_days": gift[0],
+            "trial_rub": gift[1],
             "trial_waiting_connection": bool((local or {}).get("trial_waiting_connection")),
             "trial_notice": _trial_notice(
                 local,
+                gift=gift,
                 devices=devices,
                 balance_rub=balance_rub,
                 days_left=days_left,
@@ -905,17 +914,20 @@ async def _api_trial_locked(request: web.Request) -> web.Response:
     if not trial_is_available(local):
         return json_error("Сейчас нельзя попробовать бесплатно")
     try:
-        amount = trial_grant_rub()
+        from app import gift_test
+        days = await gift_test.gift_days(telegram_id, local)
+        amount = await gift_test.gift_rub(telegram_id, local)
         after = await db.claim_trial_balance(telegram_id, amount)
         if after is None:
             return json_error("Вы уже пробовали бесплатно")
+        await gift_test.mark_granted(telegram_id)
         await db.log_billing_event(
             telegram_id,
             "trial",
             source="user",
             amount=amount,
             balance_after=after,
-            note=f"Триал {settings.trial_days} дн.",
+            note=f"Триал {days} дн.",
         )
     except RemnawaveError as exc:
         return json_error(str(exc), 502)
@@ -997,26 +1009,12 @@ async def api_invoice(request: web.Request) -> web.Response:
         rp: CISPayClient | None = request.app.get("rp")
         if rp is None:
             return json_error("Оплата не настроена")
-        order_id = uuid.uuid4().hex
+        from app.quick_pay import create_rub_invoice
         try:
-            data = await rp.create_payment(
-                amount_rub=plan["rub_str"],
-                order_id=order_id,
-                description=f"{settings.brand_name}: {plan['title']}",
-                customer_id=str(telegram_id),
-                metadata={"telegram_id": str(telegram_id), "plan": code},
-                payment_method=pay_method,
-            )
-        except CISPayError as exc:
-            logger.exception("CISPay create failed: %s", exc)
-            return json_error("Не удалось создать платёж", 502)
-        pay_url = str(data.get("pay_url") or "")
-        payment_id = str(data.get("payment_id") or "")
-        if not pay_url or not payment_id:
-            return json_error("Не удалось получить ссылку на оплату", 502)
-        await db.save_pay_order(order_id, telegram_id, code, payment_id, pay_url, pay_method,
-                                amount_kop=kopecks(plan["rub_str"]))
-        return web.json_response({"ok": True, "pay_url": pay_url, "order_id": order_id})
+            data = await create_rub_invoice(rp, telegram_id, code, plan, pay_method)
+        except ValueError as exc:
+            return json_error(str(exc), 502)
+        return web.json_response({"ok": True, "pay_url": data["pay_url"], "order_id": data["order_id"]})
     if pay_method == "stars":
         try:
             stars_amount = stars_price(plan)
