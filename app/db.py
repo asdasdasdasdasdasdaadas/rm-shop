@@ -3308,6 +3308,42 @@ _ACCESS_EXHAUSTED = """(NOT u.trial_waiting_connection AND u.billing_paused_at I
          AND NOT EXISTS (SELECT 1 FROM app_flags WHERE key='billing_paused' AND value='1'))"""
 
 
+# «Дашборд» and the client list share these: who has VPN access right now, and of what kind.
+# Access is the billing's own rule (not _ACCESS_EXHAUSTED); a person banned in the shop has none.
+_EVER_PAID_SQL = """(COALESCE(u.has_paid_topup, FALSE)
+    OR EXISTS (SELECT 1 FROM pay_orders o WHERE o.telegram_id = u.telegram_id AND o.status = 'granted')
+    OR EXISTS (SELECT 1 FROM payments p WHERE p.telegram_id = u.telegram_id)
+    OR EXISTS (SELECT 1 FROM ton_orders t WHERE t.telegram_id = u.telegram_id AND t.status = 'paid'))"""
+
+
+def access_predicates(price: int) -> dict[str, str]:
+    has = f"(u.blocked_at IS NULL AND NOT {_ACCESS_EXHAUSTED.format(price=int(price))})"
+    return {
+        "active": has,
+        "paid": f"({has} AND {_EVER_PAID_SQL})",
+        "trial": f"({has} AND NOT {_EVER_PAID_SQL} AND COALESCE(u.trial_used, FALSE))",
+        "free": f"({has} AND NOT {_EVER_PAID_SQL} AND NOT COALESCE(u.trial_used, FALSE))",
+        "none": f"(NOT {has})",
+        "lapsed": f"(NOT {has} AND {_EVER_PAID_SQL})",
+    }
+
+
+async def admin_access_counts(price: int) -> dict:
+    """People by access: the «Пользователи», «Активные» and «Без активной подписки» cards."""
+    preds = access_predicates(price)
+    groups = ",\n".join(f"COUNT(*) FILTER (WHERE {sql})::int AS {key}" for key, sql in preds.items())
+    row = await _pool_req().fetchrow(
+        f"""SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE u.created_at >= {MSK_MIDNIGHT_SQL})::int AS new_today,
+            COUNT(*) FILTER (WHERE u.blocked_at IS NOT NULL)::int AS banned,
+            COUNT(*) FILTER (WHERE u.referred_by IS NOT NULL)::int AS referred,
+            COUNT(*) FILTER (WHERE u.referred_by IS NOT NULL AND u.created_at >= {MSK_MIDNIGHT_SQL})::int AS referred_today,
+            {groups}
+        FROM users u"""
+    )
+    return dict(row or {})
+
+
 _FUNNEL_CTE_TEMPLATE = """
 WITH all_flags AS (
     SELECT u.telegram_id, u.bot_started_at, u.referred_by,
@@ -3515,6 +3551,12 @@ def _admin_users_filter(query: str, extra: dict | None = None) -> tuple[str, lis
         clauses.append("u.blocked_at IS NULL AND u.bot_blocked_at IS NULL")
     elif status == "billing_pause":
         clauses.append("u.billing_paused_at IS NOT NULL")
+    access = str(extra.get("access") or "").strip()
+    if access:
+        preds = access_predicates(get_settings().vpn_day_price_rub)
+        if access not in preds:
+            raise ValueError("Unknown access group")
+        clauses.append(preds[access])
     trial = str(extra.get("trial") or "").strip()
     if trial == "yes":
         clauses.append("u.trial_used")

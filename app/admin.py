@@ -310,6 +310,21 @@ async def api_revenue_metrics(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data}, dumps=_iso_json)
 
 
+async def api_dashboard(request: web.Request) -> web.Response:
+    """«Дашборд»: people by access, and the money for a period by day, week, month or year."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import dashboard
+    q = request.query
+    try:
+        data = await dashboard.overview(str(q.get("range") or "14d"), str(q.get("grain") or "day"),
+                                        str(q.get("from") or ""), str(q.get("to") or ""))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **data}, dumps=_iso_json)
+
+
 async def api_cispay_fees(request: web.Request) -> web.Response:
     """The percent CISPay itself states for each of its methods, to fill «Комиссии платёжных систем»."""
     denied = _need_auth(request)
@@ -441,6 +456,7 @@ async def api_users(request: web.Request) -> web.Response:
         "from",
         "to",
         "paid",
+        "access",
     )
     reason = str(request.query.get("churn") or "")
     if reason:
@@ -1849,7 +1865,7 @@ async def api_users_bulk(request: web.Request) -> web.Response:
     ids: list[int] = []
     if body.get("all_matching"):
         extra = {}
-        for key in ("status", "trial", "devices", "online", "traffic_min", "traffic_max", "paid", "bal_sign", "bal_min", "bal_max", "from", "to"):
+        for key in ("status", "trial", "devices", "online", "traffic_min", "traffic_max", "paid", "access", "bal_sign", "bal_min", "bal_max", "from", "to"):
             val = str(body.get(key) or "").strip()
             if val:
                 extra[key] = val
@@ -3739,6 +3755,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/statistics/leads", api_leads)
     app.router.add_get("/admin/api/finance/metrics", api_revenue_metrics)
     app.router.add_get("/admin/api/finance/fees/cispay", api_cispay_fees)
+    app.router.add_get("/admin/api/dashboard", api_dashboard)
     app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)

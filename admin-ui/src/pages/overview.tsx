@@ -14,7 +14,8 @@ import { Progress } from "@/components/ui/progress";
 import { ArrowRight, ArrowUpRight, RefreshCw, CircleCheck } from "lucide-react";
 import { messageKinds } from "@/lib/message-kinds";
 import { funnelRoute } from "@/lib/contracts.mjs";
-import { CountUp, DashboardWidgets } from "@/components/widgets";
+import { DashboardWidgets } from "@/components/widgets";
+import { MoneyBoard } from "./dashboard";
 import { JourneyFunnel, JourneySources } from "@/components/journey";
 const main = [
   ["entered", "Запустили бота"],
@@ -128,7 +129,7 @@ export function OverviewPage({
   );
   return (
     <div className="space-y-6">
-      {/* Only in «Статистика» → «Воронка»: not on «Обзор», not again under retention. */}
+      {/* Only in «Статистика» → «Воронка»: not on «Дашборд», not again under retention. */}
       {s.journey_comparison && analyticsView === "conversion" && (
         <>
           <JourneyFunnel data={s.journey_comparison} />
@@ -137,67 +138,7 @@ export function OverviewPage({
       )}
       {!analyticsOnly && (
         <>
-          <div className="adm-hero grid gap-1 p-2 sm:grid-cols-2 xl:grid-cols-4">
-            {[
-              [
-                "Пользователи",
-                u.users_total || 0,
-                "Всего зарегистрировано",
-                "users",
-                Number(u.users_total || 0),
-              ],
-              [
-                "Онлайн за сутки",
-                s.online?.day || 0,
-                s.online?.day_devices
-                  ? `Людей за 24 часа · устройств: ${s.online.day_devices}`
-                  : "Пользовались VPN за 24 часа",
-                "users?online=1d",
-                Number(s.online?.day || 0),
-              ],
-              [
-                "Сумма пополнений",
-                money(s.topups?.amount_rub || s.revenue_rub),
-                "За всё время",
-                "orders?status=granted",
-                Number(s.topups?.amount_rub || s.revenue_rub || 0),
-              ],
-              [
-                "Платящие пользователи",
-                s.paying_users?.total ?? s.topups?.payers ?? 0,
-                "Хотя бы одно пополнение",
-                "users?paid=yes",
-                Number(s.paying_users?.total ?? s.topups?.payers ?? 0),
-              ],
-            ].map(([label, value, hint, path, raw]) => (
-              <button
-                key={String(label)}
-                className="adm-kpi"
-                onClick={() => navigate(String(path))}
-              >
-                <small className="flex justify-between">
-                  {label}
-                  <ArrowUpRight className="size-4" />
-                </small>
-                <b>
-                  {typeof raw === "number" ? (
-                    <CountUp value={raw} format={(n) => (path === "orders?status=granted" ? money(Math.round(n)) : Math.round(n).toLocaleString("ru-RU"))} />
-                  ) : (
-                    value
-                  )}
-                  {path === "users?paid=yes" && s.paying_users && (
-                    <span
-                      className="ml-3 inline-flex align-middle rounded-full bg-white/20 px-2.5 py-1 text-xs font-semibold tracking-normal text-white"
-                      title="Впервые оплатили сегодня, с 00:00 по Москве"
-                    >
-                      +{s.paying_users.new_today ?? 0} за день
-                    </span>
-                  )}
-                </b>
-                <span>{hint}</span>
-              </button>
-            ))}
-          </div>
+          <MoneyBoard />
           <DashboardWidgets s={s} />
         </>
       )}
@@ -215,7 +156,7 @@ export function OverviewPage({
             </TabsList>
             <div className="flex items-center gap-2">
               {resource.updatedAt > 0 && (
-                <span className="text-xs text-muted-foreground" title="Обзор обновляется сам каждые 5 минут">
+                <span className="text-xs text-muted-foreground" title="Дашборд обновляется сам каждые 5 минут">
                   Обновлено в{" "}
                   {new Date(resource.updatedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
                 </span>

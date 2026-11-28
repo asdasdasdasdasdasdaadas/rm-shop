@@ -142,8 +142,8 @@ const sections = [
   },
   {
     id: "overview",
-    label: "Обзор",
-    description: "Показатели сервиса и задачи, требующие внимания",
+    label: "Дашборд",
+    description: "Пользователи, деньги и задачи, требующие внимания",
     group: "Работа с клиентами",
     icon: LayoutDashboard,
   },

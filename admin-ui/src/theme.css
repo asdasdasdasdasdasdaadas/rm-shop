@@ -1087,3 +1087,26 @@ tbody tr:nth-child(odd) .adm-funnel-bar { background: var(--background); }
 .adm-fee-row > div:first-child { flex: 1 1 260px; }
 .adm-fee-inputs { display: flex; flex-wrap: wrap; gap: 10px; }
 .adm-fee-inputs label { display: flex; flex-direction: column; gap: 4px; width: 132px; font-size: 12px; color: var(--muted-foreground); }
+
+/* «Дашборд»: people and money cards (pages/dashboard.tsx) */
+.adm-dash-grid3 { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.adm-dash-grid2 { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { .adm-dash-grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .adm-dash-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.adm-dash-card { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card); padding: 16px 18px; min-width: 0; }
+.adm-dash-card > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.adm-dash-card > header small { font-size: 13px; color: var(--muted-foreground); }
+.adm-dash-badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--secondary); color: var(--foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.adm-dash-big { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; overflow-wrap: anywhere; }
+.adm-dash-big .adm-link { font: inherit; }
+.adm-dash-unit { font-size: 18px; font-weight: 600; color: var(--muted-foreground); }
+.adm-dash-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
+.adm-dash-foot strong { color: var(--foreground); font-weight: 600; font-size: 13px; }
+.adm-dash-lines { display: grid; gap: 4px; font-size: 13px; }
+.adm-dash-lines > div { display: flex; justify-content: space-between; gap: 12px; color: var(--muted-foreground); }
+.adm-dash-lines dd { font-variant-numeric: tabular-nums; color: var(--foreground); white-space: nowrap; }
+.adm-dash-lines .strong dd { font-size: 20px; font-weight: 700; }
+.adm-dash-lines .strong { align-items: baseline; }
+.adm-dash-chip { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.adm-dash-chip.up { background: color-mix(in srgb, #2fbf6f 18%, transparent); color: #1f9a55; }
+.adm-dash-chip.down { background: color-mix(in srgb, var(--destructive) 15%, transparent); color: var(--destructive); }
+.adm-dash-pick { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px 14px; display: grid; gap: 8px; max-width: 420px; margin-left: auto; }
