@@ -1081,3 +1081,9 @@ tbody tr:nth-child(odd) .adm-funnel-bar { background: var(--background); }
 .adm-cohorts td.adm-heat { min-width: 58px; border-left: 2px solid var(--card); }
 .adm-cohorts td.adm-heat.muted { opacity: .55; }
 .adm-cohorts tbody tr:nth-child(odd) td.adm-heat { border-left-color: var(--secondary); }
+
+/* Settings → Комиссии платёжных систем */
+.adm-fee-row { align-items: flex-start; flex-wrap: wrap; }
+.adm-fee-row > div:first-child { flex: 1 1 260px; }
+.adm-fee-inputs { display: flex; flex-wrap: wrap; gap: 10px; }
+.adm-fee-inputs label { display: flex; flex-direction: column; gap: 4px; width: 132px; font-size: 12px; color: var(--muted-foreground); }

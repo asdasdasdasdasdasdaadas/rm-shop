@@ -37,6 +37,7 @@ const metrics: Record<string, string> = {
   promo: "Активации промокодов",
   payments: "Оплаты в рублях",
   rub: "Сумма оплат, ₽",
+  net: "После комиссий, ₽",
   stars: "Оплачено Stars",
   star_payments: "Оплаты Stars",
   renewals: "Клиенты к продлению",

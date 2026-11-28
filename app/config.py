@@ -404,6 +404,7 @@ SHOP_KEYS = frozenset(
         "admin_live_chat_id",
         "vpn_apps",
         "pay_methods",
+        "payment_fees",
         "autopay_enabled",
         "notices",
         "faq_items",
@@ -440,6 +441,7 @@ def get_settings() -> Settings:
     update["router_enabled"] = False
     update.pop("vpn_apps", None)
     update.pop("pay_methods", None)
+    update.pop("payment_fees", None)
     update.pop("notices", None)
     update.pop("faq_items", None)
     if "remnawave_hwid_limit" in update:

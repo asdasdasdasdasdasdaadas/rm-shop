@@ -1,7 +1,8 @@
 // Finance «Метрики»: MRR, ARPPU, LTV, churn and payer retention cohorts, for all money or one currency (app/revenue.py).
 import React, { useState } from "react";
 import { Delta } from "@/components/widgets";
-import { Choice, Empty, Failure, Loading, Panel } from "@/components/workspace";
+import { Choice, Empty, Failure, Loading, Panel, useNavigate } from "@/components/workspace";
+import { Button } from "@/components/ui/button";
 import { useHashParam, useResource, type Data } from "@/lib/api";
 
 const CURRENCIES: [string, string][] = [
@@ -13,6 +14,10 @@ const CURRENCIES: [string, string][] = [
 const GRAINS: [string, string][] = [
   ["month", "По месяцам"],
   ["week", "По неделям"],
+];
+const BASES: [string, string][] = [
+  ["gross", "До комиссий"],
+  ["net", "После комиссий"],
 ];
 const COHORT_VIEWS: [string, string][] = [
   ["paid", "Платили снова, %"],
@@ -46,14 +51,17 @@ function Heat({ value, max, children, muted }: { value: number | null; max: numb
 export function MetricsTab() {
   const [currency, setCurrency] = useHashParam("currency", "all");
   const [grain, setGrain] = useHashParam("grain", "month");
+  const [basis, setBasis] = useHashParam("basis", "gross");
   const [view, setView] = useState("paid");
-  const res = useResource(`finance/metrics?currency=${currency || "all"}&grain=${grain || "month"}`);
+  const navigate = useNavigate();
+  const res = useResource(`finance/metrics?currency=${currency || "all"}&grain=${grain || "month"}&basis=${basis || "gross"}`);
   const d = res.data;
   const period = grain === "week" ? "неделю" : "месяц";
   const controls = (
     <div className="flex flex-wrap items-center gap-3">
       <div className="w-60"><Choice label="Валюта" value={currency || "all"} onChange={(v) => setCurrency(v || "all")} options={CURRENCIES} /></div>
       <div className="w-48"><Choice label="Шаг" value={grain || "month"} onChange={(v) => setGrain(v || "month")} options={GRAINS} /></div>
+      <div className="w-52"><Choice label="Суммы" value={basis || "gross"} onChange={(v) => setBasis(v || "gross")} options={BASES} /></div>
     </div>
   );
   if (res.error) return <div className="space-y-5">{controls}<Failure message={res.error} retry={res.reload} /></div>;
@@ -62,7 +70,10 @@ export function MetricsTab() {
   const k: Data = d.kpi || {};
   const unit: string = d.unit;
   const series: Data[] = d.series || [];
-  const maxRev = Math.max(1, ...series.map((r) => Number(r.revenue || 0)));
+  const net = d.basis === "net";
+  const maxRev = Math.max(1, ...series.map((r) => Number(r.revenue || 0) + (net ? Number(r.fees || 0) : 0)));
+  const methods: Data[] = d.methods || [];
+  const methods30: Data = Object.fromEntries((d.methods_30 || []).map((m: Data) => [m.method, m]));
   const cohorts: Data[] = d.cohorts || [];
   const width = Math.max(0, ...cohorts.map((c) => c.cells.length));
   const cellValue = (c: Data) => (view === "paid" ? c.paid_pct : view === "used" ? c.used_pct : c.ltv);
@@ -72,7 +83,7 @@ export function MetricsTab() {
       {controls}
       <div className="adm-funnel-sum adm-churn-sum">
         <div>
-          <small>MRR · 30 дней</small>
+          <small>MRR · 30 дней{net ? " · после комиссий" : ""}</small>
           <b>{amount(k.mrr, unit)} <Delta now={Number(k.mrr || 0)} prev={Number(k.mrr_prev || 0)} suffix="к прошлым 30 дням" /></b>
           <span>
             до этого {amount(k.mrr_prev, unit)}
@@ -101,8 +112,18 @@ export function MetricsTab() {
           </span>
         </div>
       </div>
+      {!d.fees_configured && (
+        <p className="rounded-xl border p-4 text-sm text-muted-foreground">
+          Комиссии платёжных систем не заданы: суммы до и после комиссий совпадают.{" "}
+          <Button variant="link" className="p-0 h-auto" onClick={() => navigate("settings?section=fees")}>Указать комиссии →</Button>
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
-        Платили больше одного раза: {pct(k.repeat_share)} платящих. Всего получено {amount(k.revenue_all, unit)}.
+        Комиссии платёжных систем: {amount(k.fees_30, unit)} за 30 дней, {amount(k.fees_all, unit)} за всё время
+        {k.fee_share != null ? ` — ${pct(k.fee_share)} от оплаченного` : ""}. Заплатили {amount(k.gross_all, unit)}, дошло {amount(k.net_all, unit)}.
+      </p>
+      <p className="text-xs text-muted-foreground">
+        Платили больше одного раза: {pct(k.repeat_share)} платящих. Всего {net ? "после комиссий" : "получено"} {amount(k.revenue_all, unit)}.
         {k.estimated ? ` У ${num(k.estimated)} старых оплат сумма взята из цены тарифа (≈).` : ""}
       </p>
 
@@ -118,6 +139,8 @@ export function MetricsTab() {
                   <th className="text-right px-3">За 30 дней</th>
                   <th className="text-right px-3">За всё время</th>
                   <th className="text-right px-3">В рублях</th>
+                  <th className="text-right px-3">Комиссии, ₽</th>
+                  <th className="text-right px-3">Дошло, ₽</th>
                 </tr>
               </thead>
               <tbody>
@@ -129,6 +152,45 @@ export function MetricsTab() {
                     <td className="px-3 text-right tabular-nums">{amount(c.native_30, c.unit)}</td>
                     <td className="px-3 text-right tabular-nums">{amount(c.native, c.unit)}</td>
                     <td className="px-3 text-right tabular-nums">{amount(c.rub, "₽")}</td>
+                    <td className="px-3 text-right tabular-nums">{amount(c.fee_rub, "₽")}</td>
+                    <td className="px-3 text-right tabular-nums">{amount(c.net_rub, "₽")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
+      {methods.length > 0 && (
+        <Panel
+          title="Комиссии по способам оплаты"
+          description="По ставкам из Настройки → Комиссии платёжных систем. Ставки текущие и применяются ко всем оплатам, старым тоже. Stars — разница между ценой тарифа и тем, что приносят звёзды при выводе."
+          action={<Button variant="outline" size="sm" onClick={() => navigate("settings?section=fees")}>Ставки</Button>}
+        >
+          <div className="relative w-full overflow-auto">
+            <table className="w-full text-sm adm-funnel">
+              <thead>
+                <tr>
+                  <th className="text-left px-3">Способ</th>
+                  <th className="text-right px-3">Платежей</th>
+                  <th className="text-right px-3">Оплачено, ₽</th>
+                  <th className="text-right px-3">Комиссии, ₽</th>
+                  <th className="text-right px-3">Доля</th>
+                  <th className="text-right px-3">Дошло, ₽</th>
+                  <th className="text-right px-3">Комиссии за 30 дней</th>
+                </tr>
+              </thead>
+              <tbody>
+                {methods.map((m) => (
+                  <tr key={m.method}>
+                    <td className="px-3 py-2">{m.label}</td>
+                    <td className="px-3 text-right tabular-nums">{num(m.payments)}</td>
+                    <td className="px-3 text-right tabular-nums">{amount(m.gross, "₽")}</td>
+                    <td className="px-3 text-right tabular-nums">{amount(m.fee, "₽")}</td>
+                    <td className="px-3 text-right tabular-nums">{pct(m.share)}</td>
+                    <td className="px-3 text-right tabular-nums">{amount(m.net, "₽")}</td>
+                    <td className="px-3 text-right tabular-nums">{methods30[m.method] ? amount(methods30[m.method].fee, "₽") : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -146,7 +208,8 @@ export function MetricsTab() {
             <thead>
               <tr>
                 <th className="text-left px-3">Период</th>
-                <th className="text-left px-3 min-w-[160px]">Выручка</th>
+                <th className="text-left px-3 min-w-[160px]">{net ? "Выручка после комиссий" : "Выручка"}</th>
+                <th className="text-right px-3">Комиссии</th>
                 <th className="text-right px-3">Платящих</th>
                 <th className="text-right px-3">Новые / вернулись</th>
                 <th className="text-right px-3">ARPPU</th>
@@ -164,6 +227,7 @@ export function MetricsTab() {
                       <span className="tabular-nums whitespace-nowrap w-24 text-right">{amount(r.revenue, unit)}</span>
                     </div>
                   </td>
+                  <td className="px-3 text-right tabular-nums">{amount(r.fees, unit)}</td>
                   <td className="px-3 text-right tabular-nums">{num(r.payers)}</td>
                   <td className="px-3 text-right tabular-nums">{num(r.new)} / {num(r.returning)}</td>
                   <td className="px-3 text-right tabular-nums">{amount(r.arppu, unit)}</td>
@@ -227,6 +291,7 @@ export function MetricsTab() {
         <li>MRR — сколько пришло за последние 30 дней. Подписки у сервиса нет, поэтому это выручка, а не обязательные платежи; обязательная часть — автопополнения.</li>
         <li>Прогноз LTV — средний ARPPU за 3 последних полных периода, делённый на средний отток по оплатам за них. Пока платящих мало, цифра скачет.</li>
         <li>В «Все валюты» каждая оплата в рублях: сумма зачисления для ₽ и TON, цена тарифа для Stars.</li>
+        <li>«После комиссий» — каждая оплата за вычетом комиссии своего способа оплаты; так же считаются ARPPU, LTV, когорты и автопополнения (по ставке СБП).</li>
       </ul>
     </div>
   );

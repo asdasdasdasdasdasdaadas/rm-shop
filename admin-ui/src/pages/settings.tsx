@@ -357,6 +357,7 @@ const groups: Group[] = [
 /** Sections that are not a list of fields: their own editors. */
 const SPECIAL: { id: string; title: string; nav: string; keys: string[] }[] = [
   { id: "payments", title: "Способы оплаты", nav: "Деньги", keys: ["pay_methods"] },
+  { id: "fees", title: "Комиссии платёжных систем", nav: "Деньги", keys: ["payment_fees"] },
   { id: "notices", title: "Тексты бота", nav: "Бот и кабинет", keys: ["notices"] },
   { id: "faq", title: "Частые вопросы", nav: "Бот и кабинет", keys: ["faq_items"] },
   { id: "apps", title: "VPN-приложения", nav: "Бот и кабинет", keys: ["vpn_apps"] },
@@ -520,6 +521,9 @@ export function SettingsPage({ initial = "general" }: { initial?: string }) {
               onChange={(v) => update("pay_methods", v)}
             />
           </Panel>
+        )}
+        {view === "fees" && (
+          <FeesEditor value={values.payment_fees || {}} onChange={(v) => update("payment_fees", v)} />
         )}
         {view === "apps" && (
           <Panel
@@ -1630,6 +1634,90 @@ function SharingCheck() {
           )}
         </div>
       </div>
+    </Panel>
+  );
+}
+
+const FEE_METHODS: [string, string, string][] = [
+  ["sbp", "СБП", "CISPay. Автопополнения тоже идут по этой ставке."],
+  ["card", "Карта", "CISPay."],
+  ["crypto", "Криптовалюта", "CISPay."],
+  ["stars", "Telegram Stars", "Telegram оставляет себе часть, а звёзды выводятся через Fragment в TON."],
+  ["ton", "TON", "Сеть почти ничего не берёт; укажите, сколько теряете при обмене TON в рубли."],
+];
+
+/** «Комиссии платёжных систем»: percent and fixed sum per way to pay; for Stars, the rubles one Star brings. */
+function FeesEditor({ value, onChange }: { value: Data; onChange: (v: Data) => void }) {
+  const [loading, setLoading] = useState(false);
+  const item = (key: string): Data => ({ percent: 0, fixed_rub: 0, star_rub: 0, ...(value[key] || {}) });
+  const set = (key: string, field: string, raw: string) =>
+    // The text as typed («1.» on the way to «1.25»); the server turns it into a number on save.
+    onChange({ ...value, [key]: { ...item(key), [field]: raw } });
+  const fromCispay = async () => {
+    setLoading(true);
+    try {
+      const res = await api("finance/fees/cispay");
+      const next = { ...value };
+      for (const [key, pct] of Object.entries(res.rates as Record<string, number>)) next[key] = { ...item(key), percent: pct };
+      onChange(next);
+      toast.success("Ставки CISPay подставлены. Проверьте и сохраните.");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const example = (key: string) => {
+    const c = item(key);
+    const sum = 500;
+    const fee = key === "stars" && Number(c.star_rub) ? null : Math.min(sum, (sum * Number(c.percent || 0)) / 100 + Number(c.fixed_rub || 0));
+    if (fee == null) return `100 Stars дадут ${rub(100 * Number(c.star_rub))}; комиссия — разница с ценой тарифа`;
+    return fee ? `С оплаты ${rub(sum)} уйдёт ${fee.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽, дойдёт ${(sum - fee).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽` : "Комиссия не учитывается";
+  };
+  return (
+    <Panel
+      title="Комиссии платёжных систем"
+      description="Сколько оставляет себе каждый способ оплаты. По этим ставкам «Финансы» показывают, сколько денег дошло на самом деле. Ставки применяются ко всем оплатам, старым тоже; на клиентов и цены они не влияют."
+      action={
+        <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void fromCispay()}>
+          {loading ? "Загружаю…" : "Взять ставки из CISPay"}
+        </Button>
+      }
+    >
+      <div className="adm-set-card">
+        {FEE_METHODS.map(([key, title, hint]) => {
+          const c = item(key);
+          return (
+            <div key={key} className="adm-set-row adm-fee-row">
+              <div className="min-w-0">
+                <div className="font-medium">{title}</div>
+                <p className="text-xs text-muted-foreground">{hint}</p>
+                <p className="text-xs text-muted-foreground mt-1">{example(key)}</p>
+              </div>
+              <div className="adm-fee-inputs">
+                <label>
+                  <span>% от суммы</span>
+                  <Input type="number" min={0} max={100} step="0.01" value={String(c.percent ?? 0)} onChange={(e) => set(key, "percent", e.target.value)} />
+                </label>
+                <label>
+                  <span>₽ за платёж</span>
+                  <Input type="number" min={0} max={10000} step="0.01" value={String(c.fixed_rub ?? 0)} onChange={(e) => set(key, "fixed_rub", e.target.value)} />
+                </label>
+                {key === "stars" && (
+                  <label>
+                    <span>₽ за 1 Star на выводе</span>
+                    <Input type="number" min={0} max={100} step="0.01" value={String(c.star_rub ?? 0)} onChange={(e) => set(key, "star_rub", e.target.value)} />
+                  </label>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground mt-3">
+        Для Stars можно указать либо процент, либо рубли за 1 Star — если указаны рубли, процент не используется.
+        Старые счета без записанного способа оплаты считаются оплаченными через СБП.
+      </p>
     </Panel>
   );
 }

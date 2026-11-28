@@ -303,10 +303,32 @@ async def api_revenue_metrics(request: web.Request) -> web.Response:
         return denied
     from app import revenue
     try:
-        data = await revenue.overview(str(request.query.get("currency") or "all"), str(request.query.get("grain") or "month"))
+        data = await revenue.overview(str(request.query.get("currency") or "all"), str(request.query.get("grain") or "month"),
+                                      str(request.query.get("basis") or "gross"))
     except ValueError as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
     return web.json_response({"ok": True, **data}, dumps=_iso_json)
+
+
+async def api_cispay_fees(request: web.Request) -> web.Response:
+    """The percent CISPay itself states for each of its methods, to fill «Комиссии платёжных систем»."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import fees
+    from app.cispay import CISPayClient, CISPayError
+    if not get_settings().cispay_configured:
+        return web.json_response({"ok": False, "error": "CISPay не настроен"}, status=400)
+    client = CISPayClient()
+    try:
+        rates = fees.from_cispay(await client.capabilities())
+    except CISPayError as exc:
+        return web.json_response({"ok": False, "error": f"CISPay не ответил: {exc}"}, status=502)
+    finally:
+        await client.aclose()
+    if not rates:
+        return web.json_response({"ok": False, "error": "CISPay не прислал ставки"}, status=502)
+    return web.json_response({"ok": True, "rates": rates})
 
 
 async def api_leads(request: web.Request) -> web.Response:
@@ -3716,6 +3738,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/statistics/churn", api_churn)
     app.router.add_get("/admin/api/statistics/leads", api_leads)
     app.router.add_get("/admin/api/finance/metrics", api_revenue_metrics)
+    app.router.add_get("/admin/api/finance/fees/cispay", api_cispay_fees)
     app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)

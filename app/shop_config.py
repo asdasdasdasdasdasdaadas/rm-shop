@@ -11,6 +11,7 @@ from typing import Any
 from app import db
 from app.config import SHOP_KEYS, get_settings, set_shop_overlay, shop_overlay
 from app.notices import NOTICE_FIELDS, public_notices, validate_notices
+from app.fees import rates as fee_rates, validate_fees
 from app.pay_methods import admin_pay_methods, validate_pay_methods
 from app.vpn_apps import DEFAULT_VPN_APPS, admin_vpn_apps, validate_vpn_apps
 
@@ -191,6 +192,7 @@ def validate_shop(body: dict) -> dict:
     out["welcome_sticker_file_id"] = sticker
     out["vpn_apps"] = validate_vpn_apps(body.get("vpn_apps"))
     out["pay_methods"] = validate_pay_methods(body["pay_methods"]) if "pay_methods" in body else admin_pay_methods()
+    out["payment_fees"] = validate_fees(body["payment_fees"]) if "payment_fees" in body else fee_rates()
     out["notices"] = validate_notices(body.get("notices"))
     out["faq_items"] = validate_faq(body.get("faq_items"))
     out.update(_validate_ton(body))
@@ -295,6 +297,7 @@ def snapshot() -> dict:
             "welcome_sticker_file_id": s.welcome_sticker_file_id,
             "vpn_apps": admin_vpn_apps(),
             "pay_methods": admin_pay_methods(),
+            "payment_fees": fee_rates(),
             "notices": public_notices(),
             "faq_items": shop_overlay().get("faq_items"),
             "ton_enabled": s.ton_enabled,

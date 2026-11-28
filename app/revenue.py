@@ -13,6 +13,9 @@ The service sells a balance, not a subscription, so a month without a payment do
   LTV — money per payer so far, and the ARPPU / отток estimate;
   cohorts — payers by the period of their first payment: who paid again (or was online) k periods later,
     and the money per cohort payer by then.
+
+Every figure is either before payment system fees (basis «gross», what people paid) or after them («net», what
+reaches the shop, app/fees.py). The fees themselves are shown either way.
 """
 from __future__ import annotations
 
@@ -20,26 +23,27 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app import db
+from app import db, fees
 from app.config import get_settings
 
 MSK = ZoneInfo("Europe/Moscow")
 CURRENCIES = {"all": "Все валюты, ₽", "RUB": "Рубли", "XTR": "Telegram Stars", "TON": "TON"}
 UNITS = {"all": "₽", "RUB": "₽", "XTR": "Stars", "TON": "TON"}
 GRAINS = {"month": 12, "week": 12}
+BASES = {"gross": "До комиссий", "net": "После комиссий"}
 
 EVENTS_SQL = """
 SELECT 'order:' || o.order_id AS id, o.telegram_id, COALESCE(o.paid_at, o.created_at) AS at, 'RUB' AS currency,
     COALESCE(r.amount, o.amount_kop / 100.0)::float AS native, COALESCE(r.amount, o.amount_kop / 100.0)::float AS rub,
-    o.plan_code
+    o.plan_code, o.method
 FROM pay_orders o LEFT JOIN payment_receipts r ON r.payment_key = 'order:' || o.order_id
 WHERE o.status = 'granted'
 UNION ALL
 SELECT 'ton:' || t.order_id, t.telegram_id, COALESCE(t.paid_at, t.created_at), 'TON',
-    (COALESCE(t.paid_nano, t.nano) / 1e9)::float, COALESCE(t.credited_rub, t.rub)::float, NULL
+    (COALESCE(t.paid_nano, t.nano) / 1e9)::float, COALESCE(t.credited_rub, t.rub)::float, NULL, NULL
 FROM ton_orders t WHERE t.status = 'paid'
 UNION ALL
-SELECT 'stars:' || p.telegram_payment_id, p.telegram_id, p.created_at, 'XTR', p.stars::float, NULL, p.plan_code
+SELECT 'stars:' || p.telegram_payment_id, p.telegram_id, p.created_at, 'XTR', p.stars::float, NULL, p.plan_code, NULL
 FROM payments p
 """
 
@@ -100,29 +104,46 @@ def _value(e: dict, currency: str) -> float:
     return float(e["rub"] if currency == "all" else e["native"] or 0)
 
 
+def _fee(e: dict, currency: str) -> float:
+    """The payment system fee in the shown units: rubles for «all», the payment's own currency otherwise."""
+    if currency == "all":
+        return float(e.get("fee_rub") or 0)
+    native = float(e.get("native") or 0)
+    return native - float(e.get("net_native", native) or 0)
+
+
+def _net(e: dict) -> dict:
+    return {**e, "rub": e.get("net_rub", e["rub"]), "native": e.get("net_native", e["native"])}
+
+
 def _rate(part: int, whole: int) -> float | None:
     return None if not whole else round(part * 100 / whole, 1)
 
 
 def build(events: list[dict], today: date, currency: str = "all", grain: str = "month",
           online: dict[int, set[date]] | None = None, online_since: date | None = None,
-          autopay_mrr: float = 0.0) -> dict:
-    """All the metrics from normalized payments. online: person → days online (from online_since on)."""
-    if currency not in CURRENCIES or grain not in GRAINS:
-        raise ValueError("Неизвестная валюта или шаг")
-    ev = [e for e in events if currency == "all" or e["currency"] == currency]
+          autopay_mrr: float = 0.0, basis: str = "gross") -> dict:
+    """All the metrics from normalized payments (with fees from app/fees.apply, if any).
+    online: person → days online (from online_since on). basis: «gross» before fees, «net» after them."""
+    if currency not in CURRENCIES or grain not in GRAINS or basis not in BASES:
+        raise ValueError("Неизвестная валюта, шаг или основа расчёта")
+    gross = [e for e in events if currency == "all" or e["currency"] == currency]
+    ev = [_net(e) for e in gross] if basis == "net" else gross
     nd = 4 if currency == "TON" else 2
     unit = UNITS[currency]
     online = online or {}
     current = period_of(today, grain)
     if not ev:
-        return {"currency": currency, "unit": unit, "grain": grain, "empty": True, "series": [], "cohorts": [],
-                "kpi": {}, "currencies": []}
+        return {"currency": currency, "unit": unit, "grain": grain, "basis": basis, "empty": True, "series": [],
+                "cohorts": [], "kpi": {}, "currencies": [], "methods": []}
 
     first_day: dict[int, date] = {}
     paid_in: dict[date, set[int]] = defaultdict(set)
     money_in: dict[date, float] = defaultdict(float)
     count_in: dict[date, int] = defaultdict(int)
+    fee_in: dict[date, float] = defaultdict(float)
+    for g in gross:
+        fee_in[period_of(g["day"], grain)] += _fee(g, currency)
     for e in ev:
         uid = int(e["telegram_id"])
         first_day.setdefault(uid, e["day"])
@@ -148,7 +169,7 @@ def build(events: list[dict], today: date, currency: str = "all", grain: str = "
         new = {u for u in payers if period_of(first_day[u], grain) == p}
         payers_before = {u for u, d in first_day.items() if period_of(d, grain) < p}
         row = {"period": p.isoformat(), "label": label(p, grain), "partial": p == current,
-               "revenue": round(money_in.get(p, 0.0), nd), "payments": count_in.get(p, 0), "payers": len(payers),
+               "revenue": round(money_in.get(p, 0.0), nd), "fees": round(fee_in.get(p, 0.0), nd), "payments": count_in.get(p, 0), "payers": len(payers),
                "new": len(new), "returning": len(payers - new),
                "arppu": round(money_in.get(p, 0.0) / len(payers), nd) if payers else None,
                "churn_pay": None, "churn_use": None, "churned_pay": None, "churned_use": None, "base_use": None}
@@ -182,6 +203,9 @@ def build(events: list[dict], today: date, currency: str = "all", grain: str = "
     avg_arppu = sum(arppus) / len(arppus) if arppus else None
     payers_all = len(first_day)
     revenue_all = sum(_value(e, currency) for e in ev)
+    gross_all = sum(_value(e, currency) for e in gross)
+    fees_all = sum(_fee(e, currency) for e in gross)
+    fees_30 = sum(_fee(e, currency) for e in gross if e["day"] >= since)
     use = [r for r in complete if r["churn_use"] is not None]
     kpi = {
         "mrr": round(mrr, nd), "mrr_prev": round(sum(_value(e, currency) for e in prev30), nd),
@@ -195,6 +219,9 @@ def build(events: list[dict], today: date, currency: str = "all", grain: str = "
         "ltv_model": round(avg_arppu / (avg_churn / 100), nd) if avg_arppu and avg_churn else None,
         "repeat_share": _rate(sum(1 for n in Counter(int(e["telegram_id"]) for e in ev).values() if n > 1), payers_all),
         "estimated": sum(1 for e in ev if e["estimated"]),
+        "fees_30": round(fees_30, nd), "fees_all": round(fees_all, nd),
+        "fee_share": round(fees_all * 100 / gross_all, 1) if gross_all else None,
+        "gross_all": round(gross_all, nd), "net_all": round(gross_all - fees_all, nd),
     }
 
     # 3. Cohorts by the period of the first payment.
@@ -234,18 +261,22 @@ def build(events: list[dict], today: date, currency: str = "all", grain: str = "
                            "payments": len(mine), "payers": len({e["telegram_id"] for e in mine}),
                            "native": round(sum(float(e["native"] or 0) for e in mine), 4),
                            "rub": round(sum(e["rub"] for e in mine), 2),
+                           "fee_rub": round(sum(float(e.get("fee_rub") or 0) for e in mine), 2),
+                           "net_rub": round(sum(float(e.get("net_rub", e["rub"])) for e in mine), 2),
                            "native_30": round(sum(float(e["native"] or 0) for e in mine if e["day"] >= since), 4),
                            "rub_30": round(sum(e["rub"] for e in mine if e["day"] >= since), 2)})
-    return {"currency": currency, "unit": unit, "grain": grain, "empty": False, "series": shown, "kpi": kpi,
-            "cohorts": cohorts, "currencies": by_cur,
+    return {"currency": currency, "unit": unit, "grain": grain, "basis": basis, "empty": False, "series": shown,
+            "kpi": kpi, "cohorts": cohorts, "currencies": by_cur,
+            "methods": fees.summary(gross), "methods_30": fees.summary([e for e in gross if e["day"] >= since]),
             "online_since": online_since.isoformat() if online_since else None}
 
 
-async def overview(currency: str = "all", grain: str = "month") -> dict:
-    if currency not in CURRENCIES or grain not in GRAINS:
-        raise ValueError("Неизвестная валюта или шаг")
+async def overview(currency: str = "all", grain: str = "month", basis: str = "gross") -> dict:
+    if currency not in CURRENCIES or grain not in GRAINS or basis not in BASES:
+        raise ValueError("Неизвестная валюта, шаг или основа расчёта")
     pool = db._pool_req()
-    events = normalize([dict(r) for r in await pool.fetch(EVENTS_SQL)], get_settings())
+    rates = fees.rates()
+    events = fees.apply(normalize([dict(r) for r in await pool.fetch(EVENTS_SQL)], get_settings()), rates)
     payers = list({int(e["telegram_id"]) for e in events})
     online: dict[int, set[date]] = defaultdict(set)
     for r in await pool.fetch("SELECT telegram_id, day FROM online_days WHERE telegram_id = ANY($1::bigint[])", payers):
@@ -255,7 +286,13 @@ async def overview(currency: str = "all", grain: str = "month") -> dict:
     if since:
         first_full = period_of(since, grain)
         since = first_full if first_full == since else next_period(first_full, grain)
-    autopay = await pool.fetchval(
-        "SELECT COALESCE(SUM(amount_rub * 30.0 / GREATEST(interval_days, 1)), 0)::float FROM autopay WHERE status = 'active'")
+    autopay = 0.0
+    for r in await pool.fetch("SELECT amount_rub, interval_days FROM autopay WHERE status = 'active'"):
+        charge = float(r["amount_rub"] or 0)
+        if basis == "net":
+            charge -= fees.fee_rub(charge, "sbp", r=rates)  # CISPay subscriptions are SBP only
+        autopay += charge * 30.0 / max(int(r["interval_days"] or 30), 1)
     today = datetime.now(MSK).date()
-    return build(events, today, currency, grain, online, since, float(autopay or 0))
+    out = build(events, today, currency, grain, online, since, float(autopay or 0), basis)
+    out["fees_configured"] = fees.configured(rates)
+    return out
