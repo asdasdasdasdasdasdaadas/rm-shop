@@ -335,12 +335,12 @@ export function UsersPage() {
           <SlidersHorizontal />
           Фильтры
           {Object.keys(values).filter(
-            (k) => values[k] && k !== "q" && k !== "sort",
+            (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label"].includes(k),
           ).length > 0 && (
             <Badge variant="secondary">
               {
                 Object.keys(values).filter(
-                  (k) => values[k] && k !== "q" && k !== "sort",
+                  (k) => values[k] && !["q", "sort", "churn_days", "churn_source", "churn_label"].includes(k),
                 ).length
               }
             </Badge>
@@ -362,6 +362,7 @@ export function UsersPage() {
                 !resource.data?.total ||
                 resource.data.total > 500 ||
                 !!values.funnel_step ||
+                !!values.churn ||
                 resource.loading ||
                 !!resource.error
               }
@@ -394,7 +395,7 @@ export function UsersPage() {
       </div>
       <div className="flex flex-wrap gap-2">
         {Object.entries(values)
-          .filter(([, v]) => v)
+          .filter(([k, v]) => v && !["churn_days", "churn_source", "churn_label"].includes(k))
           .map(([k, v]) => {
             const f = filters.find((f) => f.key === k);
             return (
@@ -405,6 +406,7 @@ export function UsersPage() {
                 onClick={() => {
                   const next = { ...values };
                   delete next[k];
+                  if (k === "churn") ["churn_days", "churn_source", "churn_label"].forEach((x) => delete next[x]);
                   apply(next);
                 }}
               >
@@ -414,11 +416,13 @@ export function UsersPage() {
                       q: "Поиск",
                       sort: "Сортировка",
                       funnel_step: "Этап воронки",
+                      churn: "Почему ушли",
                     } as Data
                   )[k] ||
                   k}
                 :{" "}
-                {f?.options?.find(([key]) => key === v)?.[1] ||
+                {(k === "churn" && values.churn_label) ||
+                  f?.options?.find(([key]) => key === v)?.[1] ||
                   sort.find(([key]) => k === "sort" && key === v)?.[1] ||
                   String(v)}
                 <X className="size-3" />

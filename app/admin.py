@@ -273,6 +273,19 @@ async def api_statistics(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data})
 
 
+async def api_churn(request: web.Request) -> web.Response:
+    """«Почему уходят»: the funnel of one registration period, and one reason for everyone who stopped."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import churn
+    try:
+        data = await churn.overview(int(request.query.get("days", "30")), str(request.query.get("source") or "all"))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **data})
+
+
 async def api_revenue_forecast(request: web.Request) -> web.Response:
     denied = _need_auth(request)
     if denied:
@@ -361,6 +374,15 @@ async def api_users(request: web.Request) -> web.Response:
         "to",
         "paid",
     )
+    reason = str(request.query.get("churn") or "")
+    if reason:
+        # «Почему уходят» → the people with this reason in that period (app/churn.py).
+        from app import churn
+        try:
+            extra["ids"] = await churn.ids_for(reason, int(request.query.get("churn_days") or 30),
+                                               str(request.query.get("churn_source") or "all"))
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
     try:
         items, total = await db.admin_list_users(q, limit, (page - 1) * limit, extra)
     except ValueError:
@@ -3636,6 +3658,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/badges", api_badges)
     app.router.add_get("/admin/api/statistics/winback", api_winback_statistics)
     app.router.add_get("/admin/api/statistics", api_statistics)
+    app.router.add_get("/admin/api/statistics/churn", api_churn)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)
     app.router.add_post("/admin/api/users/{telegram_id}/devices/{device_id}/reissue", api_device_reissue)

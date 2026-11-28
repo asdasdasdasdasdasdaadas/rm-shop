@@ -77,7 +77,7 @@ class PaymentNudgeStorageTest(unittest.IsolatedAsyncioTestCase):
             CREATE TABLE users (telegram_id INTEGER PRIMARY KEY, checkout_token TEXT,
                 first_checkout_at TEXT, checkout_started_at TEXT, checkout_payment_id TEXT, checkout_url TEXT, checkout_nudge_at TEXT,
                 payment_nudge_at TEXT, bot_started_at TEXT, blocked_at TEXT, bot_blocked_at TEXT,
-                has_paid_topup INTEGER DEFAULT 0);
+                has_paid_topup INTEGER DEFAULT 0, first_paid_at TEXT);
             CREATE TABLE payments (telegram_id INTEGER, created_at TEXT);
         """)
         def query(sql, args):

@@ -1471,3 +1471,24 @@ CREATE INDEX IF NOT EXISTS gift_len_arms_test_idx ON gift_len_arms(test_id, arm)
 -- «Сутки в долг» (app/debt_day.py): when the balance first runs out, the VPN stays on for a day
 -- and that day is taken from the next top-up. The loan row says which kind it is.
 ALTER TABLE trust_loans ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promise';
+
+-- Statistics «Почему уходят» (app/churn.py).
+-- When an app first fetched the device's subscription link (panel subLastOpenedAt, earliest seen) and which app.
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS sub_opened_at TIMESTAMPTZ;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS sub_app TEXT;
+-- The first real payment, kept for good (billing_events are purged after a while).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS first_paid_at TIMESTAMPTZ;
+UPDATE users u SET first_paid_at = x.at FROM (
+    SELECT telegram_id, MIN(at) AS at FROM (
+        SELECT telegram_id, created_at AS at FROM payments
+        UNION ALL SELECT telegram_id, paid_at FROM pay_orders WHERE status = 'granted' AND paid_at IS NOT NULL
+        UNION ALL SELECT telegram_id, paid_at FROM ton_orders WHERE status = 'paid' AND paid_at IS NOT NULL
+        UNION ALL SELECT telegram_id, created_at FROM payment_receipts WHERE amount > 0 AND COALESCE(router_days, 0) = 0
+    ) p GROUP BY telegram_id
+) x WHERE u.telegram_id = x.telegram_id AND u.first_paid_at IS NULL AND u.has_paid_topup;
+-- Since when each signal is collected: steps measured only from then on are marked so in the report.
+CREATE TABLE IF NOT EXISTS stats_tracking (
+    key TEXT PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO stats_tracking (key) VALUES ('sub_opened') ON CONFLICT (key) DO NOTHING;

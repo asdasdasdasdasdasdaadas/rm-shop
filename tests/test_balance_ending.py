@@ -11,8 +11,8 @@ class BalanceEndingTest(unittest.IsolatedAsyncioTestCase):
         c.create_function('GREATEST',2,max)
         c.executescript('''CREATE TABLE users (telegram_id INTEGER,trial_end_nudge_at TEXT,
           bot_started_at TEXT,first_online_at TEXT,bot_blocked_at TEXT,blocked_at TEXT,billing_paused_at TEXT,
-          balance_rub INTEGER,has_paid_topup BOOLEAN,checkout_started_at TEXT);
-          INSERT INTO users VALUES(1,NULL,'start','online',NULL,NULL,NULL,6,FALSE,NULL);
+          balance_rub INTEGER,has_paid_topup BOOLEAN,checkout_started_at TEXT,first_paid_at TEXT);
+          INSERT INTO users VALUES(1,NULL,'start','online',NULL,NULL,NULL,6,FALSE,NULL,NULL);
           CREATE TABLE devices(telegram_id INTEGER,kind TEXT);
           INSERT INTO devices VALUES(1,'phone');
           CREATE TABLE message_log(telegram_id INTEGER,kind TEXT,status TEXT,created_at TEXT);

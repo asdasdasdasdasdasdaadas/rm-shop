@@ -958,7 +958,10 @@ def _panel_sync_tuple(panel: dict) -> tuple | None:
     life = panel_lifetime_traffic_bytes(panel)
     if remnawave_id is None and not uuid:
         return None
-    return remnawave_id, uuid, expire_at, status, sub, online, used, life
+    from app.remnawave import panel_sub_opened_at, panel_user_agent
+    opened = panel_sub_opened_at(panel)
+    agent = (panel_user_agent(panel) or "")[:120] or None
+    return remnawave_id, uuid, expire_at, status, sub, online, used, life, opened, agent
 
 
 async def apply_panel_snapshots(panels: list[dict]) -> int:
@@ -985,6 +988,8 @@ async def apply_panel_snapshots(panels: list[dict]) -> int:
     onlines = [r[5] for r in rows]
     used = [r[6] for r in rows]
     life = [r[7] for r in rows]
+    opened = [r[8] for r in rows]
+    agents = [r[9] for r in rows]
     now = _utc_now()
     pool = _pool_req()
     await pool.execute(
@@ -1000,11 +1005,17 @@ async def apply_panel_snapshots(panels: list[dict]) -> int:
                 ELSE d.last_online_at
             END,
             used_traffic_bytes = COALESCE(v.used_bytes, d.used_traffic_bytes),
-            lifetime_traffic_bytes = GREATEST(COALESCE(v.life_bytes, 0), COALESCE(d.lifetime_traffic_bytes, 0))
+            lifetime_traffic_bytes = GREATEST(COALESCE(v.life_bytes, 0), COALESCE(d.lifetime_traffic_bytes, 0)),
+            sub_opened_at = CASE
+                WHEN v.opened_at IS NULL THEN d.sub_opened_at
+                WHEN d.sub_opened_at IS NULL OR v.opened_at < d.sub_opened_at THEN v.opened_at
+                ELSE d.sub_opened_at
+            END,
+            sub_app = COALESCE(d.sub_app, v.agent)
         FROM unnest(
             $1::bigint[], $2::text[], $3::timestamptz[], $4::text[], $5::text[],
-            $6::timestamptz[], $7::bigint[], $8::bigint[]
-        ) AS v(pid, uuid, expire_at, status, sub, online_at, used_bytes, life_bytes)
+            $6::timestamptz[], $7::bigint[], $8::bigint[], $9::timestamptz[], $10::text[]
+        ) AS v(pid, uuid, expire_at, status, sub, online_at, used_bytes, life_bytes, opened_at, agent)
         WHERE d.remnawave_id IS NOT NULL AND d.remnawave_id = v.pid
         """,
         ids,
@@ -1015,6 +1026,8 @@ async def apply_panel_snapshots(panels: list[dict]) -> int:
         onlines,
         used,
         life,
+        opened,
+        agents,
     )
     result = await pool.execute(
         """
@@ -1571,7 +1584,7 @@ async def claim_low_balance_notice(telegram_id: int) -> bool:
 
 async def mark_paid_topup(telegram_id: int) -> None:
     await _pool_req().execute(
-        """UPDATE users SET has_paid_topup = TRUE, checkout_started_at = NULL,
+        """UPDATE users SET has_paid_topup = TRUE, checkout_started_at = NULL, first_paid_at = COALESCE(first_paid_at, NOW()),
         trial_end_nudge_at=CASE WHEN COALESCE(balance_rub,0) > $2 * GREATEST(1,
           (SELECT COUNT(*) FROM devices WHERE telegram_id=$1 AND COALESCE(kind,'') <> 'router'))
           THEN NULL ELSE trial_end_nudge_at END WHERE telegram_id = $1""",
@@ -3454,6 +3467,9 @@ def _admin_users_filter(query: str, extra: dict | None = None) -> tuple[str, lis
         args.extend([start, end])
         dataset = "invitees" if invited else "flags"
         clauses.append(f"u.telegram_id IN ({_funnel_cte()} SELECT telegram_id FROM {dataset} WHERE {_FUNNEL_PREDICATES[key]})")
+    if extra.get("ids") is not None:
+        args.append([int(i) for i in extra["ids"]])
+        clauses.append(f"u.telegram_id = ANY(${len(args)}::bigint[])")
     if q.lower() in {"блок", "blocked", "ban"}:
         clauses.append("u.blocked_at IS NOT NULL")
     elif q:
@@ -5846,7 +5862,7 @@ async def credit_payment_once(telegram_id: int, plan_code: str, payment_key: str
             else:
                 after = await conn.fetchval('''UPDATE users SET balance_rub=COALESCE(balance_rub,0)+$2,
                     low_balance_notified_at=NULL WHERE telegram_id=$1 RETURNING balance_rub''',telegram_id,amount)
-            await conn.execute('''UPDATE users SET has_paid_topup=TRUE,checkout_started_at=NULL,
+            await conn.execute('''UPDATE users SET has_paid_topup=TRUE,checkout_started_at=NULL,first_paid_at=COALESCE(first_paid_at,NOW()),
                 trial_end_nudge_at=CASE WHEN COALESCE(balance_rub,0) > $2 * GREATEST(1,
                   (SELECT COUNT(*) FROM devices WHERE telegram_id=$1 AND COALESCE(kind,'') <> 'router'))
                   THEN NULL ELSE trial_end_nudge_at END WHERE telegram_id=$1''', telegram_id,max(1,settings.vpn_day_price_rub))

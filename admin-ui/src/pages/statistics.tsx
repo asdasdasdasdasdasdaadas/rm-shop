@@ -21,6 +21,7 @@ import {
 } from "@/components/workspace";
 import { change, compact, date, money, useHashParam, useResource, who, type Data } from "@/lib/api";
 import { OverviewPage } from "./overview";
+import { ChurnTab } from "./churn";
 import { billKinds, messageKinds } from "./records";
 import { toast } from "sonner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -367,8 +368,9 @@ export function StatisticsPage() {
   const s = snapshot.data || {};
   return (
     <Tabs value={tab} onValueChange={setTab} className="space-y-6">
-      <TabsList className="h-auto w-full grid grid-cols-2 sm:grid-cols-5">
+      <TabsList className="h-auto w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
         <TabsTrigger value="dynamics">Динамика</TabsTrigger>
+        <TabsTrigger value="churn">Почему уходят</TabsTrigger>
         <TabsTrigger value="funnel">Воронка</TabsTrigger>
         <TabsTrigger value="onboarding">Первый вход</TabsTrigger>
         <TabsTrigger value="retention">Возврат клиентов</TabsTrigger>
@@ -774,6 +776,9 @@ export function StatisticsPage() {
           analyticsView="retention"
           statsResource={snapshot}
         />
+      </TabsContent>
+      <TabsContent value="churn" className="space-y-5">
+        {tab === "churn" && <ChurnTab days={days} setDays={setDays} />}
       </TabsContent>
       <TabsContent value="current" className="space-y-5">
         <Panel

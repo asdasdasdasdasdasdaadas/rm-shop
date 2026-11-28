@@ -1009,3 +1009,12 @@ tbody tr:nth-child(odd) .adm-funnel-bar { background: var(--background); }
 .tga-mixed { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--tga-line); font-size: 13px; }
 .tga-mixed b { font-weight: 500; }
 .tga-mixed-places { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+
+/* «Почему уходят»: four equal tiles, two per row on phones. */
+.adm-funnel-sum.adm-churn-sum { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 760px) {
+  .adm-funnel-sum.adm-churn-sum { grid-template-columns: 1fr 1fr; }
+  .adm-funnel-sum.adm-churn-sum > div:nth-child(3) { border-left: 0; border-top: 1px solid var(--border); }
+  .adm-funnel-sum.adm-churn-sum > div:nth-child(4) { border-top: 1px solid var(--border); }
+}
+.adm-funnel td.adm-churn-reason { white-space: normal; }
