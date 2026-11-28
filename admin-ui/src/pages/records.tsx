@@ -55,14 +55,6 @@ export const billKinds: Data = {
 import { messageKinds } from "@/lib/message-kinds";
 export { messageKinds };
 const statuses: Record<string, [string, string][]> = {
-  orders: [
-    ["", "Все статусы"],
-    ["granted", "Оплачено"],
-    ["pending", "Ожидает оплаты"],
-    ["created", "Создан"],
-    ["expired", "Истёк"],
-    ["mismatch", "Сумма не совпала"],
-  ],
   tickets: [
     ["", "Все обращения"],
     ["open", "Ждут ответа"],
@@ -79,7 +71,7 @@ const statuses: Record<string, [string, string][]> = {
 export function RecordsPage({
   kind,
 }: {
-  kind: "orders" | "billing" | "messages" | "tickets" | "referrals" | "payouts";
+  kind: "billing" | "messages" | "tickets" | "referrals" | "payouts";
 }) {
   const navigate = useNavigate(),
     confirm = useConfirm();
@@ -121,22 +113,6 @@ export function RecordsPage({
       },
     });
   const columns: Record<string, Column[]> = {
-    orders: [
-      { key: "order_id", label: "Счёт" },
-      client,
-      { key: "amount_rub", label: "Сумма", cell: (r) => money(r.amount_rub) },
-      { key: "plan_code", label: "Тариф" },
-      {
-        key: "status",
-        label: "Статус",
-        cell: (r) => <Status value={r.status} />,
-      },
-      {
-        key: "created_at",
-        label: "Создан · МСК",
-        cell: (r) => date(r.created_at),
-      },
-    ],
     billing: [
       {
         key: "created_at",

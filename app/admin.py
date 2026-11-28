@@ -310,6 +310,66 @@ async def api_revenue_metrics(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data}, dumps=_iso_json)
 
 
+async def api_user_one(request: web.Request) -> web.Response:
+    """One client for the client page: the same fields as the list, plus the counts and links the page shows."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    telegram_id = int(request.match_info["telegram_id"])
+    items, _ = await db.admin_list_users("", 1, 0, {"ids": [telegram_id]})
+    if not items:
+        return web.json_response({"ok": False, "error": "Клиент не найден"}, status=404)
+    from app.keyboards import invite_url
+    pool = db._pool_req()
+    user = items[0]
+    user["activity_count"] = int(await pool.fetchval(
+        "SELECT (SELECT COUNT(*) FROM activity_log WHERE telegram_id = $1 OR target_id = $1)"
+        " + (SELECT COUNT(*) FROM user_events WHERE telegram_id = $1 AND kind <> 'bot_buy')", telegram_id) or 0)
+    ref = await pool.fetchrow("SELECT telegram_id, username, first_name FROM users WHERE telegram_id = $1",
+                              user.get("referred_by")) if user.get("referred_by") else None
+    user["referrer"] = dict(ref) if ref else None
+    user["ref_link"] = invite_url(telegram_id)
+    user["autopay_status"] = await pool.fetchval(
+        "SELECT status FROM autopay WHERE telegram_id = $1 ORDER BY updated_at DESC NULLS LAST LIMIT 1", telegram_id)
+    return web.json_response({"ok": True, "user": user}, dumps=_iso_json)
+
+
+_avatars: dict[int, tuple[float, bytes | None]] = {}
+_avatar_gate = asyncio.Semaphore(4)
+AVATAR_TTL = 12 * 60 * 60
+
+
+async def api_user_avatar(request: web.Request) -> web.StreamResponse:
+    """The client's Telegram profile photo, small, cached for 12 hours; 404 when there is none or it is hidden."""
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    telegram_id = int(request.match_info["telegram_id"])
+    now = time.monotonic()
+    cached = _avatars.get(telegram_id)
+    if not cached or now - cached[0] > AVATAR_TTL:
+        data: bytes | None = None
+        bot = request.app.get("bot")
+        if bot is not None and hasattr(bot, "get_user_profile_photos"):
+            async with _avatar_gate:
+                try:
+                    photos = await bot.get_user_profile_photos(telegram_id, limit=1)
+                    if photos.photos:
+                        sizes = sorted(photos.photos[0], key=lambda x: x.width)
+                        size = next((x for x in sizes if x.width >= 160), sizes[-1])
+                        file = await bot.get_file(size.file_id)
+                        buf = await bot.download_file(file.file_path)
+                        data = buf.read() if buf else None
+                except Exception:
+                    logger.debug("Аватар %s не получен", telegram_id, exc_info=True)
+        if len(_avatars) > 3000:
+            _avatars.clear()
+        _avatars[telegram_id] = cached = (now, data)
+    if not cached[1]:
+        return web.Response(status=404, headers={"Cache-Control": "private, max-age=3600"})
+    return web.Response(body=cached[1], content_type="image/jpeg", headers={"Cache-Control": "private, max-age=43200"})
+
+
 async def api_activity(request: web.Request) -> web.Response:
     """«Логи активности»: the bot, the cabinet, payments, support and admin actions, newest first."""
     denied = _need_auth(request)
@@ -473,6 +533,7 @@ async def api_users(request: web.Request) -> web.Response:
         "to",
         "paid",
         "access",
+        "invited_by",
     )
     reason = str(request.query.get("churn") or "")
     if reason:
@@ -1052,16 +1113,31 @@ async def api_payout_resolve(request: web.Request) -> web.Response:
 
 
 async def api_orders(request: web.Request) -> web.Response:
+    """«Финансы → Платежи»: CISPay, RollyPay, Stars and TON invoices and payments, paid or not."""
     denied = _need_auth(request)
     if denied:
         return denied
-    q = str(request.query.get("q") or "")
-    page = max(1, int(request.query.get("page") or 1))
-    limit = min(100, max(1, int(request.query.get("limit") or 30)))
-    items, total = await db.admin_list_orders(
-        q, limit, (page - 1) * limit, _query_extra(request, "status", "from", "to")
-    )
-    return web.json_response({"ok": True, "items": items, "total": total, "page": page, "limit": limit})
+    from app import payments_admin
+    g = request.query.get
+    try:
+        data = await payments_admin.listing(
+            str(g("q") or ""), str(g("status") or ""), str(g("provider") or ""), str(g("user") or ""),
+            str(g("from") or ""), str(g("to") or ""), str(g("sort") or "date_desc"),
+            max(1, int(g("page") or 1)), min(100, max(1, int(g("limit") or 30))))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **data}, dumps=_iso_json)
+
+
+async def api_order_one(request: web.Request) -> web.Response:
+    denied = _need_auth(request)
+    if denied:
+        return denied
+    from app import payments_admin
+    item = await payments_admin.one(request.match_info["key"])
+    if not item:
+        return web.json_response({"ok": False, "error": "Платёж не найден"}, status=404)
+    return web.json_response({"ok": True, "item": item}, dumps=_iso_json)
 
 
 async def api_user_messages(request: web.Request) -> web.Response:
@@ -1884,7 +1960,7 @@ async def api_users_bulk(request: web.Request) -> web.Response:
     ids: list[int] = []
     if body.get("all_matching"):
         extra = {}
-        for key in ("status", "trial", "devices", "online", "traffic_min", "traffic_max", "paid", "access", "bal_sign", "bal_min", "bal_max", "from", "to"):
+        for key in ("status", "trial", "devices", "online", "traffic_min", "traffic_max", "paid", "access", "invited_by", "bal_sign", "bal_min", "bal_max", "from", "to"):
             val = str(body.get(key) or "").strip()
             if val:
                 extra[key] = val
@@ -3776,6 +3852,8 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/finance/fees/cispay", api_cispay_fees)
     app.router.add_get("/admin/api/dashboard", api_dashboard)
     app.router.add_get("/admin/api/activity", api_activity)
+    app.router.add_get(r"/admin/api/users/{telegram_id:\d+}", api_user_one)
+    app.router.add_get(r"/admin/api/users/{telegram_id:\d+}/avatar", api_user_avatar)
     app.router.add_get("/admin/api/users/{telegram_id}/timeline", api_user_timeline)
     app.router.add_get("/admin/api/users", api_users)
     app.router.add_get("/admin/api/users/{telegram_id}/devices", api_user_devices)
@@ -3796,6 +3874,7 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/finance", api_finance)
     app.router.add_get("/admin/api/revenue-forecast", api_revenue_forecast)
     app.router.add_get("/admin/api/orders", api_orders)
+    app.router.add_get(r"/admin/api/orders/{key:(order|ton|stars):[^/]+}", api_order_one)
     app.router.add_get("/admin/api/users/{telegram_id}/messages", api_user_messages)
     app.router.add_get("/admin/api/messages", api_messages)
     app.router.add_post("/admin/api/messages/retry-failed", api_messages_retry_failed)

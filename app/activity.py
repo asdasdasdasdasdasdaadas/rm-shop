@@ -293,7 +293,7 @@ def _title(row: dict, meta: dict) -> str:
 def _detail(row: dict, meta: dict) -> str:
     from app.timeline import METHODS
     if row["id"].startswith("e"):
-        parts = [f"{meta['rub']:g} ₽" if isinstance(meta.get("rub"), (int, float)) else "",
+        parts = [f"{meta['rub']:g} ₽" if isinstance(meta.get("rub"), (int, float)) and meta["rub"] > 0 else "",
                  METHODS.get(meta.get("method") or "", meta.get("method") or ""), meta.get("reason") or ""]
         return " · ".join(p for p in parts if p)
     kind = row["kind"]

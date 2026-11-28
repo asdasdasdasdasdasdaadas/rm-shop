@@ -66,16 +66,10 @@ async def balance_charge_loop(rw: RemnawaveClient, bot: Bot) -> None:
 
 
 async def stale_records_loop() -> None:
-    """Drop abandoned invoices and old closed tickets once a day. Lists hide them immediately."""
+    """Drop old closed tickets once a day. Unpaid invoices are kept: «Платежи» shows them."""
     interval = 24 * 60 * 60
     await asyncio.sleep(interval)
     while True:
-        try:
-            stale = await db.purge_stale_unpaid_orders()
-            if stale:
-                logger.info("Удалены неоплаченные счета старше недели: %s", stale)
-        except Exception:
-            logger.exception("Очистка неоплаченных счетов не удалась")
         try:
             old_tickets = await db.purge_old_closed_tickets()
             if old_tickets:

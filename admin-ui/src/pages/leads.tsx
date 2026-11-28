@@ -36,7 +36,7 @@ function Block({ d, kind, hitLabel, hitWindow }: { d: Data; kind: "intent" | "ri
   const navigate = useNavigate();
   const levels: Data[] = d.levels || [];
   const openLevel = (l: Data) => navigate("users?" + qs({ lead: l.key, lead_label: l.label }));
-  const openUser = (r: Data) => navigate("users?" + qs({ q: String(r.telegram_id), open: String(r.telegram_id) }));
+  const openUser = (r: Data) => navigate("client?" + qs({ id: String(r.telegram_id) }));
   const acc: Data[] = d.accuracy || [];
   const checked = acc.some((a) => a.people > 0);
   return (

@@ -46,7 +46,7 @@ class AdminTrafficTest(unittest.IsolatedAsyncioTestCase):
         for key, descending, ascending in [
             ('balance', [3, 1, 2], [2, 3, 1]),
             ('devices', [3, 1, 2], [2, 1, 3]),
-            ('status', [1, 3, 2], [2, 3, 1]),
+            # status uses the billing's Postgres access rule: tests/test_client_page.py checks it
         ]:
             for direction, expected in [('desc', descending), ('asc', ascending)]:
                 with self.subTest(key=key, direction=direction):

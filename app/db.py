@@ -10,6 +10,7 @@ import re
 import secrets
 
 import asyncpg
+from typing import Any
 
 from app.config import get_settings
 from app.tg_err import is_user_blocked_bot, is_user_deactivated
@@ -3488,13 +3489,18 @@ _ADMIN_REAL_PAID_SQL = """(
 
 
 def _admin_users_order(extra: dict | None = None) -> str:
-    access = """CASE
-        WHEN u.blocked_at IS NOT NULL THEN 0
-        WHEN u.bot_blocked_at IS NOT NULL THEN 1
-        WHEN u.billing_paused_at IS NOT NULL THEN 2
-        WHEN u.panel_status = 'ACTIVE' THEN 4
+    # The client list's status column: deleted, banned, bot blocked, no access, active.
+    access = f"""CASE
+        WHEN u.tg_deleted_at IS NOT NULL THEN 0
+        WHEN u.blocked_at IS NOT NULL THEN 1
+        WHEN u.bot_blocked_at IS NOT NULL THEN 2
+        WHEN {access_predicates(get_settings().vpn_day_price_rub)["active"]} THEN 4
         ELSE 3 END"""
     return {
+        "created_desc": "u.created_at DESC, u.telegram_id DESC",
+        "created_asc": "u.created_at ASC, u.telegram_id ASC",
+        "payments_desc": "real_paid_count DESC, u.telegram_id DESC",
+        "payments_asc": "real_paid_count ASC, u.telegram_id DESC",
         "balance_desc": "COALESCE(u.balance_rub, 0) DESC, u.telegram_id DESC",
         "balance_asc": "COALESCE(u.balance_rub, 0) ASC, u.telegram_id DESC",
         "devices_desc": "device_count DESC, u.telegram_id DESC",
@@ -3606,6 +3612,10 @@ def _admin_users_filter(query: str, extra: dict | None = None) -> tuple[str, lis
             continue
         args.append(int(gb * (1024 ** 3)))
         clauses.append(f"{_ADMIN_TRAFFIC_SQL} {op} ${len(args)}")
+    invited_by = str(extra.get("invited_by") or "").strip()
+    if invited_by.isdigit():
+        args.append(int(invited_by))
+        clauses.append(f"u.referred_by = ${len(args)}")
     online = str(extra.get("online") or "").strip()
     online_sql = {
         "now": "INTERVAL '15 minutes'",
@@ -3775,7 +3785,14 @@ async def admin_list_users(
                    SELECT COALESCE(json_agg(o.plan_code), '[]'::json)
                    FROM pay_orders o
                    WHERE o.telegram_id = u.telegram_id AND o.status = 'granted'
-               ) AS paid_plan_codes
+               ) AS paid_plan_codes,
+               -- the client list: VPN works right now (billing's rule), and the devices the balance pays for
+               {access_predicates(get_settings().vpn_day_price_rub)["active"]} AS has_access,
+               {_EVER_PAID_SQL} AS ever_paid,
+               (
+                   SELECT COUNT(*)::int FROM devices d
+                   WHERE d.telegram_id = u.telegram_id AND COALESCE(d.kind, '') <> 'router'
+               ) AS billable_devices
         FROM users u
         LEFT JOIN users ref ON ref.telegram_id = u.referred_by
         {where}
@@ -3809,8 +3826,20 @@ async def admin_list_users(
         item["real_paid_rub"] = int(item.pop("real_paid_receipts_rub", 0) or 0) + sum(
             settings.topup_rub_for_code(c) for c in legacy)
         item["real_paid_count"] = int(item.get("real_paid_count") or 0) + len(legacy)
+        item.update(balance_runway(item.get("balance_rub"), item.get("billable_devices"), settings.vpn_day_price_rub,
+                                   bool(item.get("billing_paused_at"))))
         items.append(item)
     return items, int(total or 0)
+
+
+def balance_runway(balance: Any, devices: Any, price: Any, paused: bool = False, now: datetime | None = None) -> dict:
+    """How long the balance lasts: whole days at the day price for every device, and the day it runs out.
+    No devices or paused billing — nothing is charged, so it does not run out."""
+    bal, n, p = int(balance or 0), int(devices or 0), max(1, int(price or 1))
+    if paused or n <= 0:
+        return {"balance_days": None, "balance_until": None}
+    days = max(0, bal // (p * n))
+    return {"balance_days": days, "balance_until": ((now or _utc_now()) + timedelta(days=days)).isoformat()}
 
 
 async def admin_user_ids(query: str, limit: int, extra: dict | None = None) -> tuple[list[int], int]:
@@ -3911,20 +3940,12 @@ def _old_closed_ticket(alias: str = "") -> str:
     )
 
 
-def _stale_unpaid_order(alias: str = "") -> str:
-    prefix = f"{alias}." if alias else ""
-    return (
-        f"{prefix}status <> 'granted' "
-        f"AND {prefix}created_at < NOW() - INTERVAL '30 minutes'"
-    )
-
-
 async def admin_list_orders(
     query: str, limit: int, offset: int, extra: dict | None = None
 ) -> tuple[list[dict], int]:
     pool = _pool_req()
     extra = extra or {}
-    clauses: list[str] = [f"NOT ({_stale_unpaid_order('o')})"]
+    clauses: list[str] = []
     args: list = []
     q = query.strip()
     if q:
@@ -4744,33 +4765,6 @@ async def purge_old_closed_tickets(*, batch: int = 200) -> int:
                 "Не удалось удалить файл обращения", exc_info=True
             )
     return len(ids)
-
-
-UNPAID_ORDER_KEEP_DAYS = 7
-
-
-async def purge_stale_unpaid_orders(*, batch: int = 2000) -> int:
-    """Drop invoices that were never paid, a week after they were made.
-
-    The payments list hides them after 30 minutes, but the order itself has to outlive any late
-    payment: a webhook or the CISPay check for an order that is gone cannot credit the money."""
-    limit = max(100, min(5000, int(batch)))
-    status = await _pool_req().execute(
-        """
-        DELETE FROM pay_orders
-        WHERE order_id IN (
-            SELECT order_id FROM pay_orders
-            WHERE status <> 'granted' AND created_at < NOW() - make_interval(days => $2)
-            LIMIT $1
-        )
-        """,
-        limit,
-        UNPAID_ORDER_KEEP_DAYS,
-    )
-    try:
-        return int(str(status).split()[-1])
-    except (TypeError, ValueError, IndexError):
-        return 0
 
 
 async def purge_old_billing_events(

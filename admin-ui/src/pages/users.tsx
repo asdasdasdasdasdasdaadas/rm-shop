@@ -40,6 +40,10 @@ import {
   SlidersHorizontal,
   MoreHorizontal,
   X,
+  ChevronRight,
+  ArrowLeft,
+  Copy as CopyIcon2,
+  ExternalLink,
   ArrowDownUp,
   ArrowUp,
   ArrowDown,
@@ -61,8 +65,12 @@ import {
   Minus,
   Plus,
   History as HistoryIcon,
+  MousePointerClick,
+  CreditCard,
 } from "lucide-react";
 import { UserTimeline } from "./leads";
+import { UserActivity } from "./activity";
+import { PaymentsTable } from "./payments";
 import { billKinds, messageKinds } from "./records";
 import { attemptsSummary, friendsSummary, inviteTries, paymentSummary, realPaidSummary } from "@/lib/contracts.mjs";
 import {
@@ -169,6 +177,8 @@ const filters: {
 ];
 const sort: [string, string][] = [
   ["", "Сначала новые"],
+  ["created_asc", "Сначала старые"],
+  ["payments_desc", "Больше платежей"],
   ["balance_desc", "Больше денег на балансе"],
   ["balance_asc", "Меньше денег на балансе"],
   ["paid_desc", "Больше оплатили деньгами"],
@@ -187,7 +197,7 @@ const traffic = (u: Data) =>
   `${(Math.max(Number(u.used_traffic_bytes) || 0, Number(u.lifetime_traffic_bytes) || 0) / 1073741824).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ГБ`;
 const identity = (u: Data) => (
   <div className="flex items-center gap-3">
-    <Avatar row={u} size={34} />
+    <Avatar row={u} size={34} photo />
     <div className="min-w-0">
     <div className="font-semibold">{who(u)}</div>
     <div className="text-xs text-muted-foreground">
@@ -197,21 +207,41 @@ const identity = (u: Data) => (
     </div>
   </div>
 );
+/** The client list's status: deleted account, banned, bot blocked, VPN works now, or not. */
+export function clientStatus(u: Data): [string, string] {
+  if (u.tg_deleted_at) return ["Удалённый аккаунт", "slate"];
+  if (u.sharing_at && u.blocked_at) return ["Заблокирован · шеринг", "red"];
+  if (u.blocked_at) return ["Заблокирован", "red"];
+  if (u.bot_blocked_at) return ["Блок бота", "orange"];
+  if (u.has_access) return ["Активен", "green"];
+  return ["Не активен", "slate"];
+}
+export function StatusPill({ u }: { u: Data }) {
+  const [label, tone] = clientStatus(u);
+  return <span className={"adm-uc-pill " + tone}><i />{label}</span>;
+}
+const shortDate = (v: unknown) =>
+  v ? new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(String(v))) : "—";
+/** «до 05.12.2026 · 7 дн.», «без списаний», «кончился». */
+export function balanceRunway(u: Data) {
+  if (u.billing_paused_at) return "списания на паузе";
+  if (u.balance_days == null) return Number(u.billable_devices || 0) ? "" : "нет устройств — не списывается";
+  if (Number(u.balance_days) <= 0) return "не хватает на сутки";
+  return `до ${shortDate(u.balance_until)} · ${Number(u.balance_days).toLocaleString("ru-RU")} дн.`;
+}
 export function UsersPage() {
   const navigate = useNavigate(),
     confirm = useConfirm();
   const initial = Object.fromEntries(
     new URLSearchParams(location.hash.split("?")[1] || ""),
   );
-  const [values, setValues] = useState<Data>(initial),
+  const [values, setValues] = useState<Data>(() => { const { page: _p, ...rest } = initial; return rest; }),
     [search, setSearch] = useState(initial.q || ""),
-    [page, setPage] = useState(1),
+    [page, setPage] = useState(Number(initial.page) || 1),
     [drawer, setDrawer] = useState(false),
     [draft, setDraft] = useState<Data>({}),
-    [user, setUser] = useState<Data | null>(null),
     [selected, setSelected] = useState<number[]>([]),
     [result, setResult] = useState(""),
-    [userDirty, setUserDirty] = useState(false),
     [compose, setCompose] = useState(false),
     [bulkText, setBulkText] = useState("");
   useDirty(compose && !!bulkText);
@@ -227,29 +257,18 @@ export function UsersPage() {
     return () => clearTimeout(timer);
   }, [search, values.q]);
   useEffect(() => {
-    history.replaceState(
-      null,
-      "",
-      "#users" + (qs(values) ? "?" + qs(values) : ""),
-    );
-  }, [values]);
+    // The filters and the page live in the address: «назад» from a client comes back to the same list.
+    const all = { ...values, ...(page > 1 ? { page: String(page) } : {}) };
+    history.replaceState(history.state, "", "#users" + (qs(all) ? "?" + qs(all) : ""));
+  }, [values, page]);
   useEffect(() => {
-    if (!values.open || !rows.length) return;
-    const found = rows.find((r: Data) => String(r.telegram_id) === String(values.open));
-    if (found) setUser(found);
+    // «open» from other screens (Лиды, Почему уходят): the client page, with this list to come back to.
+    if (!values.open) return;
+    const id = String(values.open);
     setValues(({ open: _open, ...rest }) => rest);
-  }, [rows, values.open]);
-  const closeUser = () => {
-    if (userDirty)
-      confirm({
-        title: "Закрыть карточку без сохранения?",
-        description:
-          "Введённое сообщение или изменение баланса будет потеряно.",
-        label: "Закрыть без сохранения",
-        action: async () => setUser(null),
-      });
-    else setUser(null);
-  };
+    navigate("client?" + qs({ id }));
+  }, [values.open]);
+  const openClient = (u: Data) => navigate("client?" + qs({ id: String(u.telegram_id) }));
   const apply = (next: Data) => {
     setValues(next);
     setSearch(next.q || "");
@@ -441,6 +460,7 @@ export function UsersPage() {
                       funnel_step: "Этап воронки",
                       churn: "Почему ушли",
                       lead: "Лиды",
+                      invited_by: "Пригласил ID",
                     } as Data
                   )[k] ||
                   k}
@@ -487,42 +507,31 @@ export function UsersPage() {
                     />
                     {identity(u)}
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setUser(u)}
-                  >
+                  <Button size="sm" variant="outline" onClick={() => openClient(u)}>
                     Открыть
                   </Button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div className="col-span-2 flex flex-wrap items-center gap-2">
+                    <StatusPill u={u} />
+                    {u.ever_paid || Number(u.real_paid_count) > 0 ? <Badge variant="secondary">Пополнения</Badge> : u.trial_used ? <Badge variant="outline">Триал</Badge> : null}
+                  </div>
                   <div>
                     <p className="text-xs text-muted-foreground">Баланс</p>
                     <p className="font-medium mt-1">{money(u.balance_rub)}</p>
+                    {balanceRunway(u) && <p className="text-xs text-muted-foreground">{balanceRunway(u)}</p>}
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground">Оплатил</p>
-                    <p className="font-medium mt-1">{money(u.real_paid_rub)}</p>
+                    <p className="text-xs text-muted-foreground">Платежи</p>
+                    <p className="font-medium mt-1">{money(u.real_paid_rub)} · {Number(u.real_paid_count || 0)}</p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground">Друзья / попытки</p>
-                    <p className="mt-1">
-                      {Number(u.invited_count || 0)} / {inviteTries(u)}
-                    </p>
+                    <p className="text-xs text-muted-foreground">Приглашения</p>
+                    <p className="mt-1">{Number(u.invited_count || 0)}</p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground">
-                      Устройства / трафик
-                    </p>
-                    <p className="mt-1">
-                      {u.device_count || 0} / {traffic(u)}
-                    </p>
-                  </div>
-                  <div className="col-span-2">
-                    <p className="text-xs text-muted-foreground">
-                      Последний онлайн · МСК
-                    </p>
-                    <p className="mt-1">{date(u.last_online_at)}</p>
+                    <p className="text-xs text-muted-foreground">Регистрация</p>
+                    <p className="mt-1">{date(u.created_at)}</p>
                   </div>
                 </div>
               </div>
@@ -592,104 +601,73 @@ export function UsersPage() {
                   key: "name",
                   label: "Клиент",
                   cell: (u) => (
-                    <button
-                      className="text-left hover:underline"
-                      onClick={() => setUser(u)}
-                    >
+                    <button className="text-left hover:underline" onClick={() => openClient(u)}>
                       {identity(u)}
                     </button>
                   ),
                 },
                 {
-                  key: "balance",
-                  ...sortable("balance", "Баланс"),
-                  cell: (u) => (
-                    <span
-                      className={
-                        Number(u.balance_rub) <= 0
-                          ? "text-destructive font-medium"
-                          : ""
-                      }
-                    >
-                      {money(u.balance_rub)}
-                    </span>
-                  ),
+                  key: "kind",
+                  label: "Триал / пополнения",
+                  cell: (u) =>
+                    u.ever_paid || Number(u.real_paid_count) > 0 ? (
+                      <Badge variant="secondary">Пополнения</Badge>
+                    ) : u.trial_used ? (
+                      <Badge variant="outline">Триал</Badge>
+                    ) : (
+                      <span className="text-muted-foreground text-xs">не начинал</span>
+                    ),
                 },
                 {
                   key: "paid",
-                  ...sortable("paid", "Оплатил"),
+                  ...sortable("paid", "Сумма платежей"),
                   cell: (u) => (
-                    <span className="whitespace-nowrap" title={realPaidSummary(u)}>
+                    <span className="whitespace-nowrap tabular-nums" title={realPaidSummary(u)}>
                       {Number(u.real_paid_rub) > 0 ? money(u.real_paid_rub) : "—"}
                     </span>
                   ),
                 },
                 {
+                  key: "payments",
+                  ...sortable("payments", "Платежей"),
+                  cell: (u) => <span className="tabular-nums">{Number(u.real_paid_count || 0) || "—"}</span>,
+                },
+                {
                   key: "invited",
-                  ...sortable("invited", "Друзья"),
+                  ...sortable("invited", "Приглашения"),
                   cell: (u) => (
-                    <span
-                      className="whitespace-nowrap"
-                      title={`${friendsSummary(u)}\nПопытки: ${attemptsSummary(u)}`}
-                    >
+                    <span className="whitespace-nowrap" title={`${friendsSummary(u)}\nПопытки: ${attemptsSummary(u)}`}>
                       {Number(u.invited_count || 0)}
-                      {Number(u.invited_paid) > 0 && (
-                        <span className="text-muted-foreground"> · {u.invited_paid} опл.</span>
-                      )}
-                      {inviteTries(u) > 0 && (
-                        <span className="text-muted-foreground"> · {inviteTries(u)} попыт.</span>
-                      )}
+                      {Number(u.invited_paid) > 0 && <span className="text-muted-foreground"> · {u.invited_paid} опл.</span>}
                     </span>
                   ),
-                },
-                {
-                  key: "devices",
-                  ...sortable("devices", "Устройства"),
-                  cell: (u) => u.devices_count ?? u.device_count ?? 0,
-                },
-                {
-                  key: "online",
-                  ...sortable("online", "Последний онлайн · МСК"),
-                  cell: (u) => (
-                    <span className="whitespace-nowrap">
-                      {date(u.last_online_at)}
-                    </span>
-                  ),
-                },
-                {
-                  key: "traffic",
-                  ...sortable("traffic", "Трафик"),
-                  cell: traffic,
                 },
                 {
                   key: "status",
-                  ...sortable("status", "Доступ"),
+                  ...sortable("status", "Статус"),
+                  cell: (u) => <StatusPill u={u} />,
+                },
+                {
+                  key: "balance",
+                  ...sortable("balance", "Баланс"),
                   cell: (u) => (
-                    <Status
-                      value={
-                        u.sharing_at && u.blocked_at
-                          ? "Шеринг"
-                          : u.blocked_at
-                          ? "DISABLED"
-                          : u.bot_blocked_at
-                            ? "Бот заблокирован"
-                            : u.billing_paused_at
-                              ? "Без списаний"
-                              : u.panel_status || "—"
-                      }
-                    />
+                    <div className="whitespace-nowrap">
+                      <div className={"tabular-nums " + (Number(u.balance_rub) <= 0 ? "text-destructive font-medium" : "")}>{money(u.balance_rub)}</div>
+                      {balanceRunway(u) && <div className="text-xs text-muted-foreground">{balanceRunway(u)}</div>}
+                    </div>
                   ),
+                },
+                {
+                  key: "created",
+                  ...sortable("created", "Регистрация"),
+                  cell: (u) => <span className="whitespace-nowrap tabular-nums" title={date(u.created_at)}>{shortDate(u.created_at)}</span>,
                 },
                 {
                   key: "open",
                   label: "",
                   cell: (u) => (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setUser(u)}
-                    >
-                      Открыть
+                    <Button size="sm" variant="ghost" aria-label={`Открыть ${who(u)}`} onClick={() => openClient(u)}>
+                      <ChevronRight />
                     </Button>
                   ),
                 },
@@ -839,34 +817,6 @@ export function UsersPage() {
           </Button>
         </SheetContent>
       </Sheet>
-      <Sheet
-        open={!!user}
-        onOpenChange={(open) => {
-          if (!open) closeUser();
-        }}
-      >
-        <SheetContent className="adm-client overflow-y-auto w-full sm:max-w-2xl">
-          <SheetHeader className="sr-only">
-            <SheetTitle>{user ? who(user) : "Клиент"}</SheetTitle>
-            <SheetDescription>
-              {user?.username ? "@" + user.username + " · " : ""}Telegram ID{" "}
-              {user?.telegram_id}
-            </SheetDescription>
-          </SheetHeader>
-          {user && (
-            <UserDetail
-              key={user.telegram_id}
-              user={user}
-              onChange={async () => {
-                await resource.reload();
-              }}
-              onClose={() => setUser(null)}
-              navigate={navigate}
-              onDirty={setUserDirty}
-            />
-          )}
-        </SheetContent>
-      </Sheet>
     </div>
   );
 }
@@ -886,7 +836,13 @@ function UserDetail({
   onClose,
   navigate,
   onDirty,
+  embedded = false,
+  tab: tabProp,
+  onTab,
 }: {
+  embedded?: boolean;
+  tab?: string;
+  onTab?: (tab: string) => void;
   user: Data;
   onDirty: (dirty: boolean) => void;
   onChange: () => Promise<void>;
@@ -894,9 +850,12 @@ function UserDetail({
   navigate: (p: string) => void;
 }) {
   const [u, setUser] = useState(user),
-    [tab, setTab] = useState("summary"),
+    [ownTab, setOwnTab] = useState("summary"),
     [amount, setAmount] = useState(""),
     [text, setText] = useState("");
+  const tab = tabProp || ownTab,
+    setTab = (v: string) => (onTab ? onTab(v) : setOwnTab(v));
+  useEffect(() => setUser(user), [user]);
   const confirm = useConfirm();
   useDirty(!!amount || !!text);
   useEffect(() => {
@@ -935,8 +894,8 @@ function UserDetail({
     toast.success("Изменения сохранены");
   };
   return (
-    <div className="pt-7 space-y-5">
-      <header className="adm-uc-head">
+    <div className={embedded ? "space-y-5" : "pt-7 space-y-5"}>
+      {!embedded && <header className="adm-uc-head">
         <span className="adm-uc-ava">
           <Avatar row={u} size={76} />
           {isOnline(u) && <i aria-label="в сети" />}
@@ -953,7 +912,7 @@ function UserDetail({
             </button>
           </div>
         </div>
-      </header>
+      </header>}
       {heroAlert(u) && (
         <div className={"adm-uc-alert " + heroTone(u)}>
           {u.billing_paused_at && !u.blocked_at && !u.tg_deleted_at ? <PauseCircle /> : <Ban />}
@@ -986,7 +945,7 @@ function UserDetail({
             <button type="button"><MoreHorizontal />Ещё</button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => navigate("orders?q=" + u.telegram_id)}>Платежи клиента</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setTab("payments")}>Платежи клиента</DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() =>
                 confirm({
@@ -1035,7 +994,9 @@ function UserDetail({
         <TabsList className="adm-uc-tabs">
           {([
             ["summary", "Основное", <UserIcon key="u" />],
+            ["activity", "Действия", <MousePointerClick key="a" />],
             ["devices", "Устройства", <Smartphone key="d" />],
+            ["payments", "Платежи", <CreditCard key="p" />],
             ["events", "История", <HistoryIcon key="e" />],
             ["history", "Операции", <Receipt key="r" />],
             ["bot-messages", "Сообщения", <MessageSquare key="m" />],
@@ -1339,6 +1300,12 @@ function UserDetail({
             ))}
           </Accordion>
         )}
+        <TabsContent value="activity" className="pt-4">
+          {tab === "activity" && <UserActivity telegramId={u.telegram_id} navigate={navigate} />}
+        </TabsContent>
+        <TabsContent value="payments" className="pt-4">
+          {tab === "payments" && <PaymentsTable user={String(u.telegram_id)} />}
+        </TabsContent>
         <TabsContent value="events" className="pt-4">
           {tab === "events" && <UserTimeline telegramId={u.telegram_id} />}
         </TabsContent>
@@ -1749,3 +1716,133 @@ function NodeLogsHelp({ enabled, botUrl }: { enabled: boolean; botUrl: string })
     </details>
   );
 }
+
+const AUTOPAY_LABEL: Record<string, string> = { active: "Автопополнение включено", pending: "Автопополнение ждёт подтверждения", cancelled: "Автопополнение отключено", failed: "Автопополнение не прошло" };
+function CopyButton({ value, what }: { value: string; what: string }) {
+  return (
+    <button
+      type="button"
+      className="adm-uc-copy"
+      aria-label={`Скопировать ${what}`}
+      onClick={async () => {
+        await navigator.clipboard.writeText(value);
+        toast.success(`${what[0].toUpperCase()}${what.slice(1)} скопирован${what.endsWith("а") ? "а" : ""}`);
+      }}
+    >
+      <CopyIcon2 />
+    </button>
+  );
+}
+/** «Клиент» as its own page: the list's menu stays, «назад» returns to the list with its filters. */
+export function ClientPage({ id }: { id: string }) {
+  const navigate = useNavigate();
+  const res = useResource(/^\d+$/.test(id) ? `users/${id}` : null);
+  const [tab, setTab] = useState("summary");
+  const back = () => (history.state?.app ? history.back() : navigate("users"));
+  const u: Data | null = res.data?.user || null;
+  const head = (
+    <button type="button" className="adm-cl-back" onClick={back}>
+      <ArrowLeft />К клиентам
+    </button>
+  );
+  if (!/^\d+$/.test(id)) return <div className="space-y-4">{head}<Empty title="Клиент не указан" /></div>;
+  if (res.error) return <div className="space-y-4">{head}<Failure message={res.error} retry={res.reload} /></div>;
+  if (!u) return <div className="space-y-4">{head}<Loading /></div>;
+  const tg = u.username ? `https://t.me/${u.username}` : `tg://user?id=${u.telegram_id}`;
+  const invited = Number(u.invited_count || 0);
+  const runway = balanceRunway(u);
+  const info: [string, ReactNode][] = [
+    ["Telegram ID", <span className="inline-flex items-center gap-1 tabular-nums">{u.telegram_id}<CopyButton value={String(u.telegram_id)} what="ID" /></span>],
+    ["Регистрация", date(u.created_at)],
+    ["Последнее VPN-подключение", u.last_online_at ? date(u.last_online_at) : "не подключался"],
+    ["Первое подключение", u.first_online_at ? date(u.first_online_at) : "—"],
+    [
+      "Пригласил",
+      u.referrer ? (
+        <button type="button" className="adm-cl-link" onClick={() => navigate("client?" + qs({ id: String(u.referrer.telegram_id) }))}>
+          {who(u.referrer)}{u.referrer.username && u.referrer.first_name ? ` · @${u.referrer.username}` : ""}
+        </button>
+      ) : u.referred_by ? String(u.referred_by) : "пришёл сам",
+    ],
+    [
+      "Приглашённые",
+      <span className="inline-flex items-center gap-2">
+        <span className="tabular-nums" title={friendsSummary(u)}>{invited}{Number(u.invited_paid) > 0 ? ` · ${u.invited_paid} опл.` : ""}</span>
+        {invited > 0 && (
+          <button type="button" className="adm-cl-link" onClick={() => navigate("users?" + qs({ invited_by: String(u.telegram_id) }))}>Показать</button>
+        )}
+      </span>,
+    ],
+    ["Пробный период", u.trial_used ? "использован" : "не брал"],
+  ];
+  const tiles: [string, ReactNode, string, (() => void) | null][] = [
+    ["Заплачено", money(u.real_paid_rub || 0), `${Number(u.real_paid_count || 0)} плат.`, () => setTab("payments")],
+    ["Баланс", money(u.balance_rub || 0), runway || "—", () => setTab("history")],
+    ["Устройства", String(Number(u.device_count || 0)), u.device_titles || "нет устройств", () => setTab("devices")],
+    ["Логов", Number(u.activity_count || 0).toLocaleString("ru-RU"), "действия и события", () => setTab("activity")],
+  ];
+  return (
+    <div className="space-y-5">
+      {head}
+      <section className="adm-cl-hero">
+        <span className="adm-uc-ava">
+          <Avatar row={u} size={72} photo />
+          {isOnline(u) && <i aria-label="в сети" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h1>{who(u)}</h1>
+          <div className="adm-uc-meta">
+            {u.username && <span className="inline-flex items-center gap-1">@{u.username}<CopyButton value={"@" + u.username} what="логин" /></span>}
+            <span className="inline-flex items-center gap-1 tabular-nums">ID {u.telegram_id}<CopyButton value={String(u.telegram_id)} what="ID" /></span>
+          </div>
+          <div className="adm-uc-meta mt-2">
+            <StatusPill u={u} />
+            {isOnline(u) && <span className="adm-uc-pill green">онлайн</span>}
+            <span className="adm-uc-pill slate">{u.ever_paid || Number(u.real_paid_count) > 0 ? "Пополнения" : u.trial_used ? "Триал" : "Не начинал"}</span>
+            {u.billing_paused_at && <span className="adm-uc-pill orange">списания на паузе</span>}
+            {u.autopay_status && AUTOPAY_LABEL[u.autopay_status] && <span className="adm-uc-pill slate">{AUTOPAY_LABEL[u.autopay_status]}</span>}
+          </div>
+        </div>
+        <a className="adm-cl-tg" href={tg} target="_blank" rel="noreferrer">
+          <ExternalLink />Открыть в Telegram
+        </a>
+      </section>
+      <section className="adm-cl-grid">
+        <dl className="adm-cl-info">
+          {info.map(([k, v]) => (
+            <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
+          ))}
+        </dl>
+        <div className="adm-cl-links">
+          <p>Реферальная ссылка (бот)</p>
+          <div className="adm-cl-ref">
+            <code>{u.ref_link}</code>
+            <CopyButton value={String(u.ref_link)} what="ссылка" />
+          </div>
+        </div>
+      </section>
+      <section className="adm-cl-tiles">
+        {tiles.map(([k, v, hint, onClick]) => (
+          <button key={k} type="button" onClick={onClick || undefined}>
+            <span>{k}</span>
+            <b className="tabular-nums">{v}</b>
+            <small>{hint}</small>
+          </button>
+        ))}
+      </section>
+      <section className="adm-cl-body adm-client">
+        <UserDetail
+          embedded
+          user={u}
+          tab={tab}
+          onTab={setTab}
+          navigate={navigate}
+          onDirty={noop}
+          onChange={async () => { await res.reload(); }}
+          onClose={() => navigate("users")}
+        />
+      </section>
+    </div>
+  );
+}
+const noop = () => {};

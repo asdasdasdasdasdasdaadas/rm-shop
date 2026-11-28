@@ -557,7 +557,7 @@ export function StatisticsPage() {
                 onClick={() =>
                   navigate(
                     chart === "revenue" || chart === "payments"
-                      ? "orders?status=granted"
+                      ? "orders?status=paid"
                       : "ads",
                   )
                 }

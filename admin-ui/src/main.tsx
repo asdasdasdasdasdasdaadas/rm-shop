@@ -107,8 +107,10 @@ const users = section(() => import("@/pages/users")),
   experiments = section(() => import("@/pages/experiments")),
   support = section(() => import("@/pages/support")),
   expensesPage = section(() => import("@/pages/expenses")),
-  activityPage = section(() => import("@/pages/activity"));
+  activityPage = section(() => import("@/pages/activity")),
+  paymentsPage = section(() => import("@/pages/payments"));
 const UsersPage = users.page("UsersPage"),
+  ClientPage = users.page("ClientPage"),
   FinancePage = finance.page("FinancePage"),
   StatisticsPage = statistics.page("StatisticsPage"),
   RecordsPage = records.page("RecordsPage"),
@@ -121,11 +123,12 @@ const UsersPage = users.page("UsersPage"),
   ExperimentsPage = experiments.page("ExperimentsPage"),
   SupportPage = support.page("SupportPage"),
   ExpensesPage = expensesPage.page("ExpensesPage"),
-  ActivityPage = activityPage.page("ActivityPage");
+  ActivityPage = activityPage.page("ActivityPage"),
+  PaymentsPage = paymentsPage.page("PaymentsPage");
 const PRELOAD: Record<string, () => Promise<unknown>> = {
-  statistics: statistics.get, users: users.get, finance: finance.get, settings: settingsPage.get,
+  statistics: statistics.get, users: users.get, client: users.get, finance: finance.get, settings: settingsPage.get,
   ads: marketing.get, referrals: marketing.get, broadcast: communications.get, experiments: experiments.get,
-  tickets: support.get, expenses: expensesPage.get, activity: activityPage.get, orders: records.get, billing: records.get, messages: records.get, ton: records.get, backups: records.get,
+  tickets: support.get, expenses: expensesPage.get, activity: activityPage.get, orders: paymentsPage.get, billing: records.get, messages: records.get, ton: records.get, backups: records.get,
 };
 import "./theme.css";
 // Telegram-settings style: every section gets its own coloured tile.
@@ -158,6 +161,14 @@ const sections = [
     icon: Users,
   },
   {
+    // Not in the menu: one client's page, opened from the list; «Клиенты» stays highlighted.
+    id: "client",
+    label: "Карточка клиента",
+    description: "",
+    group: "Работа с клиентами",
+    icon: Users,
+  },
+  {
     id: "tickets",
     label: "Поддержка",
     description: "Обращения клиентов и переписка с поддержкой",
@@ -174,7 +185,7 @@ const sections = [
   {
     id: "orders",
     label: "Платежи",
-    description: "Счета и успешные оплаты пользователей",
+    description: "Все счета и оплаты: CISPay, Telegram Stars и TON — оплаченные, ожидающие, отменённые и с ошибкой",
     group: "Финансы",
     icon: CreditCard,
   },
@@ -261,12 +272,12 @@ const groups = [...new Set(sections.map((s) => s.group))];
 // (other screens link to orders?q=… and billing?q=…).
 const FINANCE_TABS: { id: string; label: string; hint: string }[] = [
   { id: "finance", label: "Сводка", hint: "Доход, продления и план" },
-  { id: "orders", label: "Платежи", hint: "Счета и оплаты" },
+  { id: "orders", label: "Платежи", hint: "Все счета и оплаты" },
   { id: "ton", label: "Оплата в TON", hint: "Кошелёк Telegram" },
   { id: "billing", label: "Операции по балансу", hint: "Списания и начисления" },
 ];
 const FINANCE_IDS = new Set(FINANCE_TABS.map((t) => t.id));
-const inMenu = (s: (typeof sections)[number]) => s.id === "finance" || !FINANCE_IDS.has(s.id);
+const inMenu = (s: (typeof sections)[number]) => s.id !== "client" && (s.id === "finance" || !FINANCE_IDS.has(s.id));
 function readRoute() {
   const raw =
     location.hash.slice(1) ||
@@ -459,7 +470,8 @@ function Workspace({
     sections.find((s) => s.id === route.split("?")[0]) || sections[0];
   const commit = (path: string) => {
     routeRef.current = path;
-    history.pushState(null, "", "#" + path);
+    // Marked, so a page's «back» knows it can step back inside the panel rather than leave it.
+    history.pushState({ app: true }, "", "#" + path);
     setRoute(path);
     setMobile(false);
     setCommand(false);
@@ -553,7 +565,7 @@ function Workspace({
               {sections
                 .filter((s) => s.group === group && inMenu(s))
                 .map((s) => {
-                  const active = s.id === current.id || (s.id === "finance" && FINANCE_IDS.has(current.id));
+                  const active = s.id === current.id || (s.id === "finance" && FINANCE_IDS.has(current.id)) || (s.id === "users" && current.id === "client");
                   const count = s.id === "finance" ? badge.orders + badge.billing : badge[s.id];
                   const hint =
                     s.id === "finance"
@@ -626,6 +638,9 @@ function Workspace({
     case "users":
       page = <UsersPage />;
       break;
+    case "client":
+      page = <ClientPage id={params.get("id") || ""} />;
+      break;
     case "settings":
       page = <SettingsPage initial={params.get("section") || "general"} />;
       break;
@@ -659,10 +674,13 @@ function Workspace({
     case "ton":
       page = <TonPage />;
       break;
+    case "orders":
+      page = <PaymentsPage />;
+      break;
     default:
       page = (
         <RecordsPage
-          kind={current.id as "orders" | "billing" | "tickets" | "messages"}
+          kind={current.id as "billing" | "tickets" | "messages"}
         />
       );
   }
@@ -778,7 +796,7 @@ function Workspace({
                   })}
                 </nav>
               </div>
-            ) : (
+            ) : current.id === "client" ? null : (
               <div>
                 <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">
                   {current.label}
@@ -825,7 +843,7 @@ function Workspace({
           </CommandEmpty>
           {personLike && (
             <CommandGroup heading="Клиент">
-              <CommandItem value={"client " + search} onSelect={() => navigate("users?q=" + encodeURIComponent(person))}>
+              <CommandItem value={"client " + search} onSelect={() => navigate(/^\d+$/.test(person) ? "client?id=" + person : "users?q=" + encodeURIComponent(person))}>
                 <Users className="size-4" />
                 Открыть клиента {search.trim()}
               </CommandItem>
@@ -838,7 +856,7 @@ function Workspace({
           {groups.map((group) => (
             <CommandGroup key={group} heading={group}>
               {sections
-                .filter((s) => s.group === group)
+                .filter((s) => s.group === group && s.id !== "client")
                 .map((s) => (
                   <CommandItem
                     key={s.id}

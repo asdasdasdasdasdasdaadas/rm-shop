@@ -52,7 +52,7 @@ export function ActivityPage() {
   const [draft, setDraft] = useState(user);
   const res = useResource(`activity?${qs({ user, group, kind, from, to, order, page: String(page), limit: "50" })}`);
   const d = res.data;
-  const open = (id: number) => navigate("users?" + qs({ q: String(id), open: String(id) }));
+  const open = (id: number) => navigate("client?" + qs({ id: String(id) }));
   const reset = (fn: (v: string) => void) => (v: string) => { fn(v); setPage(1); };
   const filtered = !!(user || group || kind || from || to);
   return (
@@ -153,6 +153,56 @@ export function ActivityPage() {
               Тексты сообщений в журнал не попадают — только их длина; пароли и токены из запросов панели не записываются.
             </p>
           )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** One client's events on the client page: what they did and what admins did to them. */
+export function UserActivity({ telegramId, navigate }: { telegramId: number; navigate: (p: string) => void }) {
+  const [group, setGroup] = useState(""), [page, setPage] = useState(1);
+  const res = useResource(`activity?${qs({ user: String(telegramId), group, page: String(page), limit: "25" })}`);
+  const d = res.data;
+  const open = (id: number) => id !== telegramId && navigate("client?" + qs({ id: String(id) }));
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="w-52"><Choice label="Тип событий" value={group} onChange={(v) => { setGroup(v); setPage(1); }} options={GROUPS} /></div>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => navigate("activity?" + qs({ user: String(telegramId) }))}>Все логи</Button>
+          <Button variant="ghost" size="sm" disabled={res.loading} onClick={() => void res.reload()}>
+            <RefreshCw className={res.loading ? "animate-spin" : undefined} />
+          </Button>
+        </div>
+      </div>
+      {res.error ? (
+        <Failure message={res.error} retry={res.reload} />
+      ) : (
+        <>
+          <DataTable
+            loading={res.loading}
+            tableClass="adm-act"
+            rows={d?.items || []}
+            empty={<Empty title="Событий пока нет" />}
+            columns={[
+              { key: "at", label: "Дата · МСК", cell: (r: Data) => <span className="tabular-nums whitespace-nowrap">{stamp(r.at)}</span> },
+              {
+                key: "title",
+                label: "Событие",
+                cell: (r: Data) => (
+                  <div className="flex items-center gap-2"><i className={"adm-act-dot " + (GROUP_TONE[r.group] || "")} /><span>{r.title}</span></div>
+                ),
+              },
+              {
+                key: "who",
+                label: "Кто",
+                cell: (r: Data) => <Person id={r.telegram_id} username={r.username} name={r.first_name} admin={r.actor !== "user"} onOpen={open} />,
+              },
+              { key: "detail", label: "Подробности", cell: (r: Data) => <span className="text-xs text-muted-foreground break-words">{r.detail || "—"}</span> },
+            ]}
+          />
+          {d && <Pager page={page} total={d.total} limit={d.limit} onChange={setPage} />}
         </>
       )}
     </div>

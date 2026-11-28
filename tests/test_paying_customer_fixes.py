@@ -1,4 +1,4 @@
-"""A paid invoice outlives late payments, customers skip the channel check, balance warnings come in two steps."""
+"""Invoices are kept, customers skip the channel check, balance warnings come in two steps."""
 import sqlite3
 import unittest
 from types import SimpleNamespace
@@ -8,16 +8,16 @@ from app import access, db
 from app.balance_notifications import balance_details
 
 
-class UnpaidOrdersKeptTest(unittest.IsolatedAsyncioTestCase):
-    async def test_purge_waits_a_week_and_never_touches_granted(self):
-        pool = SimpleNamespace(execute=AsyncMock(return_value="DELETE 0"))
-        with patch.object(db, "_pool_req", return_value=pool):
-            await db.purge_stale_unpaid_orders()
-        sql, limit, days = pool.execute.call_args.args
-        self.assertIn("status <> 'granted'", sql)
-        self.assertIn("make_interval(days => $2)", sql)
-        self.assertNotIn("30 minutes", sql)
-        self.assertEqual(days, 7)
+class UnpaidOrdersKeptTest(unittest.TestCase):
+    def test_unpaid_invoices_are_never_deleted(self):
+        # «Платежи» shows them: who tried to pay and did not (app/payments_admin.py).
+        import pathlib
+        self.assertFalse(hasattr(db, "purge_stale_unpaid_orders"))
+        for path in pathlib.Path(db.__file__).parent.glob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            for table in ("pay_orders", "ton_orders"):
+                hits = [line for line in text.splitlines() if f"DELETE FROM {table}" in line and "telegram_id = $1" not in line]
+                self.assertEqual(hits, [], f"{path.name} deletes {table}")
 
 
 class ChannelGateTest(unittest.IsolatedAsyncioTestCase):

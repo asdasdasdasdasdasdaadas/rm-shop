@@ -584,13 +584,29 @@ function SleepersWidget({ sleep }: { sleep: Data }) {
 }
 
 const AV = ["#ff6b6b", "#ff9f43", "#f7b731", "#2fb46a", "#3e88f7", "#5856d6", "#af52de", "#ff2d55"];
-export function Avatar({ row, size = 36 }: { row: Data; size?: number }) {
+// Telegram photos that failed to load once (none, or hidden by privacy): not asked for again on this page.
+const NO_PHOTO = new Set<number>();
+/** A round avatar: the letter on a colour, or (photo) the person's Telegram profile photo over it. */
+export function Avatar({ row, size = 36, photo = false }: { row: Data; size?: number; photo?: boolean }) {
   const name = String(row.first_name || row.username || row.telegram_id || "?");
   const ch = name.replace(/^@/, "").trim().charAt(0).toUpperCase() || "?";
   const color = AV[Math.abs(Number(row.telegram_id) || name.length) % AV.length];
+  const id = Number(row.telegram_id) || 0;
+  const [failed, setFailed] = useState(() => NO_PHOTO.has(id));
+  const [loaded, setLoaded] = useState(false);
   return (
     <span className="adm-avatar" style={{ width: size, height: size, background: `linear-gradient(160deg, ${color}, color-mix(in srgb, ${color} 70%, #000))`, fontSize: size * 0.42 }} aria-hidden="true">
-      {ch}
+      {!loaded && ch}
+      {photo && id > 0 && !failed && (
+        <img
+          src={`/admin/api/users/${id}/avatar`}
+          alt=""
+          loading="lazy"
+          className={"adm-avatar-img" + (loaded ? " on" : "")}
+          onLoad={() => setLoaded(true)}
+          onError={() => { NO_PHOTO.add(id); setFailed(true); setLoaded(false); }}
+        />
+      )}
     </span>
   );
 }

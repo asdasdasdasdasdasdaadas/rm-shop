@@ -1494,7 +1494,7 @@ CREATE TABLE IF NOT EXISTS stats_tracking (
 INSERT INTO stats_tracking (key) VALUES ('sub_opened') ON CONFLICT (key) DO NOTHING;
 
 -- Repeatable signals of a purchase decision (opened top-up, invoices, failed payments), kept for good:
--- pay_orders forget unpaid invoices after a week, these do not. Older invoices are copied once on first boot.
+-- they are kept next to pay_orders for the timeline. Older invoices are copied once on first boot.
 CREATE TABLE IF NOT EXISTS user_events (
     id BIGSERIAL PRIMARY KEY,
     telegram_id BIGINT NOT NULL,
