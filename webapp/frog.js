@@ -112,9 +112,10 @@
   :is(.pet,.petbg) .lily{position:absolute;left:0;top:0;width:26px;height:8px;margin:-4px 0 0 -13px;border-radius:50%;z-index:2;pointer-events:none;
     background:conic-gradient(from 60deg,transparent 0 26deg,#5fcf73 26deg 360deg);box-shadow:inset 0 -2px 0 rgba(0,0,0,.18)}
   :is(.pet,.petbg) .lily i{position:absolute;left:4px;top:-5px;width:8px;height:8px;border-radius:50% 50% 50% 0;background:radial-gradient(circle at 50% 70%,#fff,#ffb3d1);transform:rotate(-45deg)}
-  :is(.pet,.petbg) .cld{position:absolute;top:0;left:0;width:54px;height:16px;border-radius:10px;background:rgba(255,255,255,.28);filter:blur(.5px)}
-  :is(.pet,.petbg) .cld:before,:is(.pet,.petbg) .cld:after{content:"";position:absolute;border-radius:50%;background:inherit}
-  :is(.pet,.petbg) .cld:before{left:9px;top:-9px;width:22px;height:20px}:is(.pet,.petbg) .cld:after{left:24px;top:-6px;width:18px;height:16px}
+  /* one flat SVG per cloud: no ::before/::after with background:inherit and no blur — those made every moving cloud
+     restyle itself and both puffs on every frame, the main cause of the card stuttering on phones */
+  :is(.pet,.petbg) .cld{position:absolute;top:0;left:0;width:54px;height:16px;will-change:transform}
+  :is(.pet,.petbg) .cld svg{position:absolute;left:0;top:-9px;display:block;overflow:visible}
   :is(.pet,.petbg) .dusk{position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,120,70,.32),rgba(255,160,90,.1) 55%,rgba(255,160,90,0))}
   :is(.pet,.petbg) .dawn{position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,190,220,.3),rgba(255,210,200,0) 60%)}
   :is(.pet,.petbg) .sun.low{left:auto;right:-50px;top:-40px;background:radial-gradient(circle,rgba(255,200,120,.55),rgba(255,170,90,.15) 45%,rgba(255,170,90,0) 70%)}
@@ -915,7 +916,8 @@
     // clouds drift across: more of them and heavier when it is grey, quicker in the wind, lit pink at sunset
     const nc = { clear: 2, clouds: 5, rain: 6, snow: 4, fog: 2, wind: 3 }[wx] ?? 2;
     const cc = wx === "rain" ? "rgba(214,220,232,.4)" : ph === "sunset" ? "rgba(255,186,176,.42)" : ph === "evening" ? "rgba(190,176,236,.22)" : ph === "night" ? "rgba(190,200,255,.1)" : "rgba(255,255,255,.28)";
-    for (let i = 0; i < nc; i++) { const c = mk("cld", `background:${cc}`), y = rnd(6, Math.max(12, G - 48)), d = rnd(38000, 60000) / (wx === "wind" ? 3 : 1), sc = rnd(.7, 1.1) * (grey ? 1.3 : 1);
+    for (let i = 0; i < nc; i++) { const c = mk("cld"), y = rnd(6, Math.max(12, G - 48)), d = rnd(38000, 60000) / (wx === "wind" ? 3 : 1), sc = rnd(.7, 1.1) * (grey ? 1.3 : 1);
+      c.innerHTML = `<svg width="54" height="25" viewBox="0 -9 54 25" fill="${cc}"><rect y="0" width="54" height="16" rx="8"/><ellipse cx="20" cy="1" rx="11" ry="10"/><ellipse cx="33" cy="2" rx="9" ry="8"/></svg>`;
       c.animate([{ transform: `translate(-80px,${y}px) scale(${sc})` }, { transform: `translate(${W + 30}px,${y}px) scale(${sc})` }], { duration: d, iterations: Infinity, delay: -d * ((i + rnd(0, 1)) / nc) }); }
     // birds over the hills at sunrise and sunset
     if ((ph === "sunset" || ph === "morning") && wx !== "rain" && wx !== "snow") {
