@@ -20,6 +20,7 @@ from app.remnawave import (
     RemnawaveClient,
     RemnawaveError,
     is_subscription_active,
+    iso_expire,
     panel_lease_until,
 )
 from app.trust import collect_due_trusts
@@ -620,6 +621,11 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
         if int(item["id"]) not in disable_ids
     ]
     kept, keep_mode = await _commit_keepalives(rw, keep, chunk=chunk)
+    try:
+        runway = await sync_runway_expiry(rw)
+    except Exception:
+        logger.exception("Не удалось выставить сроки по балансу")
+        runway = 0
     if not maintenance:
         await _sync_router_slots(rw)
     logger.info(
@@ -636,6 +642,7 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
             "extended": extended,
             "disabled": disabled,
             "revived": kept,
+            "runway": runway,
             "extend_mode": extend_mode,
             "disable_mode": disable_mode,
             "revive_mode": keep_mode,
@@ -644,6 +651,71 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
             "seconds": round(time.monotonic() - started, 1),
         },
     )
+
+
+# The panel's expiry is moved only when it is this far from where it should be: no rewrite every run.
+RUNWAY_SLACK = timedelta(hours=12)
+
+
+def runway_expire(last_billed_at: datetime, balance: int, devices: int, price: int,
+                  lease: datetime) -> datetime:
+    """When the device's access really ends: the paid day, plus the whole days the balance covers for all the
+    owner's devices, rounded up to noon UTC like the lease (the panel may keep only the date). Never before
+    the short lease, which still covers a late billing run."""
+    if last_billed_at.tzinfo is None:
+        last_billed_at = last_billed_at.replace(tzinfo=timezone.utc)
+    days = max(0, int(balance or 0)) // (max(1, int(price)) * max(1, int(devices or 1)))
+    end = last_billed_at + timedelta(days=1 + days)
+    at_noon = end.replace(hour=12, minute=0, second=0, microsecond=0)
+    if at_noon < end:
+        at_noon += timedelta(days=1)
+    return max(lease, at_noon)
+
+
+def runway_targets(rows: list[dict], price: int, lease: datetime) -> dict[datetime, list[dict]]:
+    """Devices whose panel expiry should move, grouped by the new expiry.
+
+    Raised when the balance covers more than the lease; lowered back when it was set further than the balance
+    now covers (a new device, money taken off). A device on the plain lease is left to the keepalive."""
+    out: dict[datetime, list[dict]] = defaultdict(list)
+    for row in rows:
+        target = runway_expire(row["last_billed_at"], row["balance_rub"], row["devices"], price, lease)
+        stored = row.get("expire_at")
+        if stored is not None and stored.tzinfo is None:
+            stored = stored.replace(tzinfo=timezone.utc)
+        if target > lease + RUNWAY_SLACK:
+            if stored is None or abs(stored - target) > RUNWAY_SLACK:
+                out[target].append(row)
+        elif stored is not None and stored > lease + RUNWAY_SLACK:
+            out[lease].append(row)
+    return out
+
+
+async def sync_runway_expiry(rw: RemnawaveClient, telegram_id: int | None = None) -> int:
+    """Happ, Incy and other apps show the panel's expiry as «days left»: make it the day the balance runs out,
+    not the 3-day lease. Switching off when the money ends is still done by the billing, not by this date."""
+    if await db.flag_on("billing_paused"):
+        return 0
+    price = max(1, get_settings().vpn_day_price_rub)
+    rows = await db.devices_for_runway(telegram_id)
+    moved = 0
+    for target, items in runway_targets(rows, price, _lease_until()).items():
+        for part in _chunks(items, 100):
+            pids, uuids = _panel_keys(part)
+            done: list[int] = []
+            try:
+                await rw.bulk_update_users(pids, {"status": "ACTIVE", "expireAt": iso_expire(target)}, uuids=uuids)
+                done = [int(x["id"]) for x in part]
+            except RemnawaveError:
+                for item in part:
+                    try:
+                        await rw.set_panel_expire(int(item["remnawave_id"]), target)
+                        done.append(int(item["id"]))
+                    except RemnawaveError:
+                        logger.warning("Не удалось выставить срок по балансу устройству %s", item["id"], exc_info=True)
+            await db.mark_devices_billed(done, expire_at=target, touch_billed=False)
+            moved += len(done)
+    return moved
 
 
 async def _sync_router_slots(rw: RemnawaveClient) -> None:
@@ -729,6 +801,10 @@ async def sync_user_billing(
         except RemnawaveError:
             logger.exception("Не удалось включить устройство %s после правки баланса", item["id"])
             result["disabled"] += 1
+    try:
+        await sync_runway_expiry(rw, telegram_id)
+    except Exception:
+        logger.exception("Не удалось выставить срок по балансу для %s", telegram_id)
     if bot:
         await db.purge_expired_cabinet_tokens()
     return result

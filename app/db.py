@@ -2209,6 +2209,31 @@ async def devices_due_for_billing() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def devices_for_runway(telegram_id: int | None = None) -> list[dict]:
+    """Charged devices that are on, with the owner's balance and count of paid devices: the panel's expiry
+    shows the day the balance runs out (app/balance.sync_runway_expiry). Paused, blocked and routers are left out."""
+    rows = await _pool_req().fetch(
+        """
+        SELECT d.id, d.telegram_id, d.remnawave_id, d.remnawave_uuid, d.last_billed_at, d.expire_at,
+               COALESCE(u.balance_rub, 0) AS balance_rub,
+               COUNT(*) OVER (PARTITION BY d.telegram_id)::int AS devices
+        FROM devices d
+        JOIN users u ON u.telegram_id = d.telegram_id
+        WHERE d.remnawave_id IS NOT NULL
+          AND COALESCE(d.kind, '') <> 'router'
+          AND UPPER(COALESCE(d.panel_status, '')) <> 'DISABLED'
+          AND d.last_billed_at IS NOT NULL
+          AND u.blocked_at IS NULL
+          AND u.billing_paused_at IS NULL
+          AND NOT u.trial_waiting_connection
+          AND ($1::bigint IS NULL OR d.telegram_id = $1)
+        ORDER BY d.id
+        """,
+        telegram_id,
+    )
+    return [dict(r) for r in rows]
+
+
 async def devices_to_reenable(price: int, *, paused: bool = False, telegram_id: int | None = None) -> list[dict]:
     """Devices switched off for lack of money whose owner can now pay for a day (or billing is paused).
 
