@@ -231,6 +231,7 @@ async def _links() -> dict[int, dict]:
     rows = await pool.fetch(
         """SELECT l.id, l.slug, l.title, l.greeting, l.followup,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id)::int AS users,
+                  (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND COALESCE(u.ad_bot_score, 0) >= 60)::int AS bots,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND u.first_online_at IS NOT NULL)::int AS connected,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND COALESCE(u.has_paid_topup, FALSE))::int AS paid,
                   COALESCE((SELECT SUM(r.amount) FROM payment_receipts r JOIN users u ON u.telegram_id = r.telegram_id
@@ -289,11 +290,14 @@ async def cabinet(period: str = "7d", now: datetime | None = None) -> dict:
             shared[a["ad_link_id"]] = shared.get(a["ad_link_id"], 0) + 1
     rate = _f(report.get("rate")) or None
     silent_why = await _silences([dict(a) for a in ads], now)
+    from app import tg_fraud
+    fraud = await tg_fraud.verdicts()
     rows = []
     for a in ads:
         link = links.get(a["ad_link_id"]) if a["ad_link_id"] else None
         alone = bool(link) and shared.get(link["id"], 1) == 1
-        person_rub = round(link["spent_rub"] / link["users"], 1) if alone and link["spent_rub"] and link["users"] else None
+        real = (link["users"] - link["bots"]) if link else 0   # bot-like newcomers are not people (app/tg_fraud.py)
+        person_rub = round(link["spent_rub"] / real, 1) if alone and link["spent_rub"] and real > 0 else None
         views = int(a["views"] or 0)
         state = a["ab_state"] or "idle"
         if not a["ab_enabled"] and state not in {"review"}:
@@ -309,6 +313,7 @@ async def cabinet(period: str = "7d", now: datetime | None = None) -> dict:
             "spent_period": _f(a["spent_period"]), "last_view_at": a["last_view_at"], "spark": list(a["spark"] or []),
             "day_spent": _f(a["day_spent"]), "days_left": tg_autobid.days_left(a["remaining"], a["day_spent"]),
             "silence": silent_why.get(int(a["ad_id"])), "person_rub": person_rub,
+            "fraud": fraud.get(int(a["ad_id"])),
             "autobid": {"enabled": bool(a["ab_enabled"]),
                         "max_cpm": min(_f(a["max_cpm"]), float(tg_autobid.HARD_MAX_CPM)) if a["max_cpm"] else None,
                         "good_cpm": _f(a["good_cpm"]) or None,
@@ -318,7 +323,7 @@ async def cabinet(period: str = "7d", now: datetime | None = None) -> dict:
                         "base_cpm": _f(a["base_cpm"]) or None},
             "link": ({"id": link["id"], "slug": link["slug"], "title": link["title"], "greeting": link["greeting"] or "",
                       "followup": link["followup"] or "",
-                      "users": link["users"], "connected": link["connected"], "paid": link["paid"],
+                      "users": link["users"], "bots": link["bots"], "connected": link["connected"], "paid": link["paid"],
                       "revenue": link["revenue"], "spent_rub": link["spent_rub"], "payback_days": link["payback_days"],
                       "ltv": ltv_view(link["ltv"], link["users"], link["spent_rub"]),
                       "verdict": verdict(ltv_view(link["ltv"], link["users"], link["spent_rub"]), link["users"],
@@ -347,11 +352,14 @@ async def cabinet(period: str = "7d", now: datetime | None = None) -> dict:
                   "per_paid": tot["spent"] / tot["paid"] if tot["paid"] else None},
         "ltv": ltv_view(merged, every["users"], every["spent_rub"]),
         "target": await target(links),
-        "person_rub": round(every["spent_rub"] / every["users"], 1) if every["users"] and every["spent_rub"] else None,
+        "person_rub": (round(every["spent_rub"] / real_all, 1)
+                       if (real_all := every["users"] - sum(x["bots"] for x in links.values())) > 0 and every["spent_rub"] else None),
         "rate": rate,
         "hard_max_cpm": float(tg_autobid.HARD_MAX_CPM),
         "step_hours": step.total_seconds() / 3600, "start": start,
         "ads": rows,
+        "fraud": {"autopause": await db.flag_on(tg_fraud.AUTOPAUSE_FLAG, default=True),
+                  "report": await db.get_job_report("tg_fraud")},
         "log": [dict(r) for r in log],
         "bot": get_settings().bot_username,
         "brand": getattr(get_settings(), "brand_name", "") or "VPN",

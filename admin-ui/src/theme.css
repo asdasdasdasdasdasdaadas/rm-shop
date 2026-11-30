@@ -1226,3 +1226,16 @@ button.adm-act-who:hover b { color: var(--primary); }
 .adm-pay-row dt { color: var(--muted-foreground); }
 .adm-pay-row dd { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 500; }
 @media (max-width: 640px) { .adm-pay-row { grid-template-columns: 1fr; gap: 2px; } .adm-pay-hero b { font-size: 22px; } }
+
+/* Telegram Ads «Защита от накрутки» (pages/tg-cabinet.tsx, app/tg_fraud.py). */
+.tga-bad { color: var(--tga-bad); display: block; font-size: 12px; }
+.tga-fraud-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.tga-fraud-head b { font-weight: 600; }
+.tga-fraud-line { width: 100%; text-align: left; }
+.tga-fraud-line:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.tga-fraud { grid-column: 1 / -1; padding: 14px 16px; border-radius: 14px; border: 1px solid; }
+.tga-fraud.fraud { border-color: color-mix(in srgb, var(--tga-bad) 40%, transparent); background: color-mix(in srgb, var(--tga-bad) 8%, transparent); }
+.tga-fraud.suspect { border-color: color-mix(in srgb, var(--tga-warn) 40%, transparent); background: color-mix(in srgb, var(--tga-warn) 8%, transparent); }
+.tga-fraud b { display: block; margin-bottom: 6px; }
+.tga-fraud ul { margin: 0 0 8px; padding-left: 18px; list-style: disc; font-size: 14px; }
+.tga-fraud small { display: block; font-size: 12.5px; line-height: 1.45; }

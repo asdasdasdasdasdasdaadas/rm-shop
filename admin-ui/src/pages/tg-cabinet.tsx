@@ -95,6 +95,8 @@ const autobidToast = (got: Data, ok: string) => {
 const VERDICT_AD: Record<string, [string, string]> = {
   scale: ["масштабировать", "ok"], hold: ["держать", "wait"], stop: ["выключить", "bad"], early: ["рано", "muted"],
 };
+// Защита от накрутки (app/tg_fraud.py): the ad's verdict over the last 72 hours.
+const FRAUD: Record<string, [string, string]> = { fraud: ["накрутка", "bad"], suspect: ["подозрительно", "warn"] };
 const days = (v: number | null | undefined) =>
   v == null ? null : v < 1 ? `~${Math.max(1, Math.round(v * 24))} ч` : `~${String(Math.round(v * 10) / 10).replace(".", ",")} дн`;
 
@@ -235,6 +237,7 @@ function Overview({ d, unmatched, onAds, reload }: { d: Data; unmatched: Data[];
           Без показов за последний час: {silent.map((a) => a.title).join(", ")} — откройте «Объявления», там видно, что делает автоставка.
         </button>
       )}
+      <FraudCard d={d} reload={reload} onAds={onAds} />
       <TargetCard t={d.target || {}} reload={reload} />
       <Verdicts ads={ads} onAds={onAds} />
       {(d.ltv || []).some((v: Data) => v.users) && (
@@ -302,6 +305,52 @@ function TargetCard({ t, reload }: { t: Data; reload: () => Promise<void> }) {
       ) : (
         <Button variant="outline" onClick={() => { setRub(String(t.rub ?? t.effective ?? "")); setEdit(true); }}>Изменить</Button>
       )}
+    </div>
+  );
+}
+
+/** «Защита от накрутки»: bot traffic found in ads, auto-pause switch, check now. */
+function FraudCard({ d, reload, onAds }: { d: Data; reload: () => Promise<void>; onAds: () => void }) {
+  const f = d.fraud || {}, r = f.report || {};
+  const bad = (d.ads || []).filter((a: Data) => FRAUD[a.fraud?.verdict] && a.status !== "deleted");
+  const call = async (body: Data, done: string) => {
+    await api("tg-ads/fraud", body);
+    toast.success(done);
+    await reload();
+  };
+  return (
+    <div className="tga-card">
+      <div className="tga-card-title">Защита от накрутки</div>
+      <div className="tga-fraud-head">
+        <label className="flex items-center gap-3">
+          <Switch checked={!!f.autopause} onCheckedChange={(v) => void call({ autopause: v }, v ? "Авто-пауза включена" : "Авто-пауза выключена")} />
+          <span>
+            <b>Ставить на паузу при накрутке</b>
+            <small className="tga-muted block">Объявление встаёт на паузу один раз; если включите его снова — бот не трогает. Тревога приходит всегда.</small>
+          </span>
+        </label>
+        <ActionButton variant="outline" onAction={() => call({ check: true }, "Проверили все объявления")}>Проверить сейчас</ActionButton>
+      </div>
+      {bad.length ? (
+        bad.map((a: Data) => (
+          <button key={a.ad_id} className="tga-verdict-line tga-fraud-line" onClick={onAds}>
+            <span className={"tga-chip " + FRAUD[a.fraud.verdict][1]}>{FRAUD[a.fraud.verdict][0]}</span>
+            <span>
+              <b>{a.title}</b>
+              {a.fraud.paused_at ? " · на паузе ботом" : ""} — {(a.fraud.reasons || []).join("; ")}
+            </span>
+          </button>
+        ))
+      ) : (
+        <p className="tga-hint">Накрутки не видно{r.ads != null ? `: проверено объявлений ${num(r.ads)}` : ""}.</p>
+      )}
+      <p className="tga-hint">
+        Каждые 10 минут бот смотрит последние 72 часа каждого объявления: CTR выше 8% (живая аудитория кликает 0,3–3%),
+        5-минутки, где кликов почти столько же, сколько показов, клики без запусков бота и долю похожих на ботов среди
+        пришедших (нет username, свежий аккаунт, ничего не нажал, пачкой по 5+ за полторы минуты). Похожие на ботов
+        {r.bots != null ? ` (сейчас ${num(r.bots)})` : ""} не считаются людьми в цене человека и в автоставке; ставку
+        объявления с накруткой автоставка не трогает.
+      </p>
     </div>
   );
 }
@@ -446,6 +495,11 @@ function AdsTable({ d, reload, onSchedule }: { d: Data; reload: () => Promise<vo
                           {a.is_paused && a.status === "active" ? "Paused" : st[0]}
                           {a.silence && <em className="tga-silent" title={a.silence.text}> · молчит {a.silence.hours} ч</em>}
                         </span>
+                        {FRAUD[a.fraud?.verdict] && (
+                          <span className={"tga-chip tga-verdict " + FRAUD[a.fraud.verdict][1]} title={(a.fraud.reasons || []).join("\n")}>
+                            {FRAUD[a.fraud.verdict][0]}
+                          </span>
+                        )}
                         {VERDICT_AD[a.link?.verdict?.code] && !(a.silence && a.link.verdict.code !== "stop") && (
                           <span className={"tga-chip tga-verdict " + VERDICT_AD[a.link.verdict.code][1]} title={a.link.verdict.text}>
                             {VERDICT_AD[a.link.verdict.code][0]}
@@ -463,6 +517,7 @@ function AdsTable({ d, reload, onSchedule }: { d: Data; reload: () => Promise<vo
                     </td>
                     <td data-label="Люди">
                       {a.link ? num(a.link.users) : "—"}
+                      {a.link?.bots > 0 && <small className="tga-bad" title="Похожи на ботов — не считаются в цене человека">ботов {num(a.link.bots)}</small>}
                       {a.person_rub != null ? (
                         <small className="tga-muted" title="Сколько стоил один пришедший: расход ÷ люди">{num(a.person_rub, a.person_rub < 10 ? 1 : 0)} ₽ за человека</small>
                       ) : a.link?.per_1000 != null ? (
@@ -575,8 +630,20 @@ function AdDetail({ a, cur, reload, onGreeting }: { a: Data; cur: string; reload
   ];
   const top = Math.max(1, funnel[0][1]);
   const payback = l && l.spent_rub ? Math.round((l.revenue / l.spent_rub) * 100) : null;
+  const fr = a.fraud;
   return (
     <div className="tga-detail">
+      {fr && FRAUD[fr.verdict] && (
+        <div className={"tga-fraud " + fr.verdict}>
+          <b>{fr.verdict === "fraud" ? "Накрутка" : "Подозрительный трафик"}{fr.paused_at ? " — поставлено на паузу ботом" : ""}</b>
+          <ul>{(fr.reasons || []).map((x: string) => <li key={x}>{x}</li>)}</ul>
+          <small className="tga-muted">
+            За 72 часа: показов {num(fr.views)}, кликов {num(fr.clicks)} (CTR {String(fr.ctr).replace(".", ",")}%), запусков бота {num(fr.actions)}
+            {fr.people != null ? `, пришли ${num(fr.people)}, из них похожи на ботов ${num(fr.bots)}` : ""}.
+            Если таргет на каталоги каналов или широкую тематику — уберите её и запустите отдельным объявлением.
+          </small>
+        </div>
+      )}
       {a.silence && (
         <div className="tga-silence">
           <div>

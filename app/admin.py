@@ -2879,6 +2879,13 @@ async def api_tg_cabinet(request: web.Request) -> web.Response:
             return _tg_json(await tg_cabinet.check_place(str(body.get("username") or "")))
         if what == "create":
             return _tg_json(await tg_cabinet.create(body))
+        if what == "fraud":
+            from app import runtime, tg_fraud
+            if "autopause" in body:
+                await db.set_flag(tg_fraud.AUTOPAUSE_FLAG, bool(body.get("autopause")))
+            report = await tg_fraud.run(getattr(runtime, "bot", None)) if body.get("check") else None
+            return _tg_json({"ok": True, "autopause": await db.flag_on(tg_fraud.AUTOPAUSE_FLAG, default=True),
+                             "report": report})
         if what == "target":
             return _tg_json(await tg_cabinet.set_target(bool(body.get("auto")), body.get("rub")))
         if what == "greeting":

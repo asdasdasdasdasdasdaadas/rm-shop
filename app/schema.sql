@@ -1537,3 +1537,21 @@ CREATE TABLE IF NOT EXISTS activity_log (
 CREATE INDEX IF NOT EXISTS activity_log_at_idx ON activity_log (at DESC);
 CREATE INDEX IF NOT EXISTS activity_log_user_idx ON activity_log (telegram_id, at DESC);
 CREATE INDEX IF NOT EXISTS activity_log_target_idx ON activity_log (target_id, at DESC) WHERE target_id IS NOT NULL;
+
+-- Telegram Ads: защита от накрутки (app/tg_fraud.py). What Telegram says about a newcomer at /start, and the bot score
+-- of people who came by a Telegram Ads link (60+ — «похож на бота», not counted as a person).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_premium BOOLEAN;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_lang TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ad_bot_score SMALLINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ad_bot_reasons TEXT[];
+-- The verdict of each ad over the last 72 hours; paused_at — when the bot paused it for «накрутка».
+CREATE TABLE IF NOT EXISTS tg_ad_fraud (
+    ad_id BIGINT PRIMARY KEY,
+    verdict TEXT NOT NULL DEFAULT 'early',
+    score INTEGER NOT NULL DEFAULT 0,
+    reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+    stats JSONB NOT NULL DEFAULT '{}'::jsonb,
+    alerted_verdict TEXT,
+    paused_at TIMESTAMPTZ,
+    checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

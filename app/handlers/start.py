@@ -175,6 +175,8 @@ async def cmd_start(message: Message, rw: RemnawaveClient, command: CommandObjec
         payload="lk" if login_id else command.args or "",
     )
     await db.mark_bot_started(message.from_user.id)
+    await db.note_tg_profile(message.from_user.id, getattr(message.from_user, "is_premium", None),
+                             getattr(message.from_user, "language_code", None))
     if login_id:
         # «Войти через Telegram» on the site: ask «Это вы?» and nothing else.
         from app.handlers.cabinet_login import open_from_start

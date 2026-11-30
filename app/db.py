@@ -174,7 +174,9 @@ async def upsert_user(
                     THEN users.referred_by
                     ELSE EXCLUDED.referred_by
                 END,
-                ad_link_id = COALESCE(users.ad_link_id, EXCLUDED.ad_link_id),
+                -- Only a newcomer is the ad's: an old user pressing an ad link was not brought by it.
+                ad_link_id = CASE WHEN users.ad_link_id IS NULL AND users.created_at >= NOW() - INTERVAL '10 minutes'
+                                  THEN EXCLUDED.ad_link_id ELSE users.ad_link_id END,
                 bot_blocked_at = NULL
             RETURNING telegram_id, username, first_name, referred_by
         )
@@ -307,6 +309,13 @@ def normalize_ad_slug(raw: str, *, title: str = "") -> str:
     if not text or not _AD_SLUG_RE.fullmatch(text) or len(text) > 32:
         text = "ad" + secrets.token_hex(3)
     return text[:32]
+
+
+async def note_tg_profile(telegram_id: int, premium: bool | None, lang: str | None) -> None:
+    """What Telegram tells about the person at /start: Premium and the interface language (app/tg_fraud.py)."""
+    await _pool_req().execute(
+        "UPDATE users SET tg_premium = $2, tg_lang = $3 WHERE telegram_id = $1",
+        telegram_id, None if premium is None else bool(premium), (lang or "")[:8] or None)
 
 
 async def touch_ad_link(slug: str) -> int | None:

@@ -229,7 +229,8 @@ async def _people(now: datetime) -> dict[int, tuple[int, int]]:
     rows = await db._pool_req().fetch(
         """SELECT a.ad_id,
                   (SELECT COALESCE(SUM(s.views), 0) FROM tg_ad_stats s WHERE s.ad_id = a.ad_id AND s.ts >= $1)::int AS views,
-                  (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = a.ad_link_id AND u.created_at >= $1)::int AS users
+                  (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = a.ad_link_id AND u.created_at >= $1
+                     AND COALESCE(u.ad_bot_score, 0) < 60)::int AS users
            FROM tg_ads a
            WHERE a.ad_link_id IS NOT NULL AND a.gone_at IS NULL
              AND (SELECT COUNT(*) FROM tg_ads o WHERE o.ad_link_id = a.ad_link_id AND o.gone_at IS NULL) = 1""", since)
@@ -255,8 +256,15 @@ async def run_autobid(now: datetime | None = None) -> int:
     rate = ((await db.get_job_report("tg_ads")) or {}).get("rate")
     from app import tg_cabinet
     default_target = (await tg_cabinet.target())["effective"] if rows else None
+    from app import tg_fraud
+    fraud = await tg_fraud.fraud_ads() if rows else set()
     changed = 0
     for r in rows:
+        if int(r["ad_id"]) in fraud:
+            # Fake views and fake people say nothing about the right price: leave the CPM as it is.
+            await pool.execute("UPDATE tg_ad_autobid SET note = $2, updated_at = NOW() WHERE ad_id = $1",
+                               r["ad_id"], "накрутка — ставку не трогаю")
+            continue
         ab, ad = dict(r), {"cpm": r["cpm"], "status": r["status"], "is_paused": r["is_paused"], "remaining": r["remaining"]}
         if not _d(ab.get("base_cpm")):
             ab["base_cpm"] = _d(r["cpm"])
@@ -377,7 +385,7 @@ async def _targets() -> list:
 
 def alert_buttons(key: str, ad_id: int):
     """«На паузу» and «Вернуть остаток» under the alerts where the next move is to stop the ad."""
-    if key not in {"loss", "dead"}:
+    if key not in {"loss", "dead", "fraud"}:
         return None
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -536,7 +544,8 @@ async def tick() -> None:
     if bot is None:
         return
     from app import ad_followup, tg_schedule
-    for name, step in (("тревоги", run_alerts), ("сводка", run_digest), ("дожим с рекламы", ad_followup.send_due),
+    from app import tg_fraud
+    for name, step in (("защита от накрутки", tg_fraud.run), ("тревоги", run_alerts), ("сводка", run_digest), ("дожим с рекламы", ad_followup.send_due),
                        ("часы показа", tg_schedule.run_offer)):
         try:
             await step(bot)
