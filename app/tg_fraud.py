@@ -37,6 +37,7 @@ CTR_MIN_VIEWS, CTR_MIN_CLICKS, CTR_BAD = 300, 20, 8.0      # % — real channel 
 BURST_CLICKS, BURST_SHARE, BURST_SLOTS = 8, 0.4, 3          # slots where clicks ≥ 40% of views
 DEAD_CLICKS, DEAD_RATE = 40, 0.05                           # starts per click below this
 BOTS_MIN_PEOPLE, BOTS_SHARE = 5, 0.6
+DRY_VIEWS, DRY_PER_1000 = 3000, 0.3                         # views that bring almost nobody: bots that only «look»
 FRAUD, SUSPECT = 60, 30
 AUTOPAUSE_FLAG = "tg_fraud_autopause"
 
@@ -91,9 +92,16 @@ def ad_verdict(views: int, clicks: int, actions: int, slots: list[tuple[int, int
     if bursts >= BURST_SLOTS:
         score += 35
         reasons.append(f"{plural(bursts, 'всплеск', 'всплеска', 'всплесков')}: за 5 минут кликов почти столько же, сколько показов")
-    if clicks >= DEAD_CLICKS and actions < clicks * DEAD_RATE:
+    dead = clicks >= DEAD_CLICKS and actions < clicks * DEAD_RATE
+    if dead:
         score += 30
         reasons.append(f"{plural(clicks, 'клик', 'клика', 'кликов')}, а бота запустили {actions}")
+    came = max(people or 0, actions)   # Telegram counts the people who pressed a plain /start, we do not
+    if not dead and views >= DRY_VIEWS and came * 1000 < views * DRY_PER_1000:
+        # Fake views without clicks look like a weak ad; the long «не окупается» check needs 14 days to say so.
+        score += 30
+        reasons.append(f"{plural(views, 'показ', 'показа', 'показов')}, а пришло {came} — проверьте ссылку"
+                       " и площадки: так выглядят боты, которые только «смотрят»")
     if people is not None and people >= BOTS_MIN_PEOPLE and bots is not None and bots >= people * BOTS_SHARE:
         score += 40
         reasons.append(f"{bots} из {people} пришедших похожи на ботов")

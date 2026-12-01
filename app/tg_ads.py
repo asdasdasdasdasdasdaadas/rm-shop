@@ -108,8 +108,14 @@ async def sync(client: httpx.AsyncClient | None = None) -> dict:
         await sync_stats(ads)
     except Exception:
         logger.warning("Статистика объявлений по 5 минут не обновилась", exc_info=True)
+    found = None
+    try:
+        from app import tg_match
+        found = await tg_match.run()
+    except Exception:
+        logger.warning("Люди без метки рекламы не сопоставлены", exc_info=True)
     report = {"ok": True, "at": datetime.now(timezone.utc).isoformat(), "ads": len(ads), "matched": matched,
-              "currency": currency, "rate": float(rate) if rate else None,
+              "currency": currency, "rate": float(rate) if rate else None, "matched_people": found,
               "remaining": account.get("remaining_budget"), "spent": account.get("spent_budget")}
     await db.set_job_report("tg_ads", report)
     return report

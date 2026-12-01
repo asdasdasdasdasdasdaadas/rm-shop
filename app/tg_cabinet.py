@@ -232,6 +232,7 @@ async def _links() -> dict[int, dict]:
         """SELECT l.id, l.slug, l.title, l.greeting, l.followup,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id)::int AS users,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND COALESCE(u.ad_bot_score, 0) >= 60)::int AS bots,
+                  (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND u.ad_link_via = 'time')::int AS by_time,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND u.first_online_at IS NOT NULL)::int AS connected,
                   (SELECT COUNT(*) FROM users u WHERE u.ad_link_id = l.id AND COALESCE(u.has_paid_topup, FALSE))::int AS paid,
                   COALESCE((SELECT SUM(r.amount) FROM payment_receipts r JOIN users u ON u.telegram_id = r.telegram_id

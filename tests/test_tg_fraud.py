@@ -51,6 +51,19 @@ class AdTest(unittest.TestCase):
         self.assertEqual((bots["verdict"], bots["reasons"]), ("suspect", ["8 из 10 пришедших похожи на ботов"]))
         self.assertEqual(tg_fraud.ad_verdict(3000, 300, 12, [], 10, 8)["verdict"], "fraud")
 
+    def test_views_without_people(self):
+        dry = tg_fraud.ad_verdict(5530, 20, 0, [], 0, 0)
+        self.assertEqual(dry["verdict"], "suspect")   # an alert, not a pause: it may be a weak ad
+        self.assertTrue(dry["reasons"][0].startswith("5530 показов, а пришло 0"))
+        self.assertEqual(tg_fraud.ad_verdict(5000, 20, 1, [], None, None)["verdict"], "suspect")   # shared link: Telegram's starts
+        self.assertEqual(tg_fraud.ad_verdict(7800, 13, 6, [], 6, 0)["verdict"], "ok")             # 0,8 per 1000 is a person
+        self.assertEqual(tg_fraud.ad_verdict(2800, 20, 0, [], 0, 0)["verdict"], "ok")             # too few views to judge
+        # 4229 views and one person of ours, but Telegram counted 12 starts: people came, the link lost them.
+        self.assertEqual(tg_fraud.ad_verdict(4229, 30, 12, [], 1, 0)["verdict"], "ok")
+        # Many clicks and nobody: said once, not counted twice.
+        both = tg_fraud.ad_verdict(5530, 57, 0, [], 0, 0)
+        self.assertEqual((both["verdict"], len(both["reasons"])), ("suspect", 1))
+
     def test_alert_has_buttons(self):
         self.assertIsNotNone(tg_autobid.alert_buttons("fraud", 5))
         text = tg_fraud.alert_text({"ad_id": 5, "title": "C", "verdict": "fraud", "reasons": ["CTR 39%"]}, True)
