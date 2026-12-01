@@ -3587,7 +3587,9 @@ async def admin_topup_summary(limit: int = 50) -> dict:
 
 async def reset_trial(telegram_id: int) -> bool:
     result = await _pool_req().execute(
-        "UPDATE users SET trial_used = FALSE WHERE telegram_id = $1",
+        """UPDATE users SET trial_used = FALSE, trial_week_days = NULL, trial_until = NULL,
+               trial_mid_sent_at = NULL, trial_last_day_sent_at = NULL
+           WHERE telegram_id = $1""",
         telegram_id,
     )
     return result == "UPDATE 1"

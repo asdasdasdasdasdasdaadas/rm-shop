@@ -222,9 +222,27 @@ export function StatusPill({ u }: { u: Data }) {
 }
 const shortDate = (v: unknown) =>
   v ? new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(String(v))) : "—";
+/** The free trial week (app/trial_week.py): users.trial_week_days is set when it was taken, trial_until when
+ * it started (the first connection). Old balance gifts have trial_week_days NULL. */
+export function trialWeek(u: Data): { short: string; long: string; tone: "green" | "orange" | "slate" | "red" } | null {
+  const days = Number(u.trial_week_days || 0);
+  if (!days) return null;
+  const n = `${days} дн.`;
+  if (!u.trial_until) return { short: `Триал ${n} · ждёт`, long: `${n} · ждёт первого подключения (взял ${date(u.gift_claimed_at)})`, tone: "slate" };
+  const until = new Date(String(u.trial_until)).getTime(), left = until - Date.now();
+  if (left > 0) {
+    const hours = Math.floor(left / 3_600_000);
+    const rest = hours >= 24 ? `${Math.ceil(left / 86_400_000)} дн.` : `${hours} ч`;
+    return { short: `Триал ${n} · до ${shortDate(u.trial_until)}`, long: `${n} · идёт до ${date(u.trial_until)} (осталось ${rest}), начался ${date(new Date(until - days * 86_400_000).toISOString())}`, tone: hours < 24 ? "orange" : "green" };
+  }
+  return { short: `Триал ${n} · кончился`, long: `${n} · закончился ${date(u.trial_until)}`, tone: "red" };
+}
+const trialText = (u: Data) => trialWeek(u)?.long ?? (u.trial_used ? `подарок на баланс (${date(u.gift_claimed_at)})` : "не брал");
 /** «до 05.12.2026 · 7 дн.», «без списаний», «кончился». */
 export function balanceRunway(u: Data) {
   if (u.billing_paused_at) return "списания на паузе";
+  const week = trialWeek(u);
+  if (week?.tone === "green" || week?.tone === "orange") return `пробная неделя до ${date(u.trial_until)}`;
   if (u.balance_days == null) return Number(u.billable_devices || 0) ? "" : "нет устройств — не списывается";
   if (Number(u.balance_days) <= 0) return "не хватает на сутки";
   return `до ${shortDate(u.balance_until)} · ${Number(u.balance_days).toLocaleString("ru-RU")} дн.`;
@@ -514,7 +532,7 @@ export function UsersPage() {
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div className="col-span-2 flex flex-wrap items-center gap-2">
                     <StatusPill u={u} />
-                    {u.ever_paid || Number(u.real_paid_count) > 0 ? <Badge variant="secondary">Пополнения</Badge> : u.trial_used ? <Badge variant="outline">Триал</Badge> : null}
+                    {u.ever_paid || Number(u.real_paid_count) > 0 ? <Badge variant="secondary">Пополнения</Badge> : u.trial_used ? <Badge variant="outline" title={trialText(u)}>{trialWeek(u)?.short ?? "Триал"}</Badge> : null}
                   </div>
                   <div>
                     <p className="text-xs text-muted-foreground">Баланс</p>
@@ -613,7 +631,7 @@ export function UsersPage() {
                     u.ever_paid || Number(u.real_paid_count) > 0 ? (
                       <Badge variant="secondary">Пополнения</Badge>
                     ) : u.trial_used ? (
-                      <Badge variant="outline">Триал</Badge>
+                      <Badge variant="outline" title={trialText(u)}>{trialWeek(u)?.short ?? "Триал"}</Badge>
                     ) : (
                       <span className="text-muted-foreground text-xs">не начинал</span>
                     ),
@@ -1139,7 +1157,7 @@ function UserDetail({
               ["Username", u.username ? "@" + u.username : "—"],
               ["Зарегистрировался", date(u.created_at)],
               ["Был в сети", date(u.last_online_at)],
-              ["Пробный период", u.trial_used ? "Использован" : "Не использован"],
+              ["Пробный период", trialText(u)],
               ["Пригласивший", u.referred_by || "—"],
               ["Оплатил деньгами", realPaidSummary(u)],
               ["Оплаты", paymentSummary(u)],
@@ -1753,7 +1771,7 @@ export function ClientPage({ id }: { id: string }) {
         )}
       </span>,
     ],
-    ["Пробный период", u.trial_used ? "использован" : "не брал"],
+    ["Пробный период", trialText(u)],
   ];
   const tiles: [string, ReactNode, string, (() => void) | null][] = [
     ["Заплачено", money(u.real_paid_rub || 0), `${Number(u.real_paid_count || 0)} плат.`, () => setTab("payments")],
@@ -1778,7 +1796,8 @@ export function ClientPage({ id }: { id: string }) {
           <div className="adm-uc-meta mt-2">
             <StatusPill u={u} />
             {isOnline(u) && <span className="adm-uc-pill green">онлайн</span>}
-            <span className="adm-uc-pill slate">{u.ever_paid || Number(u.real_paid_count) > 0 ? "Пополнения" : u.trial_used ? "Триал" : "Не начинал"}</span>
+            {(u.ever_paid || Number(u.real_paid_count) > 0 || !trialWeek(u)) && <span className="adm-uc-pill slate">{u.ever_paid || Number(u.real_paid_count) > 0 ? "Пополнения" : u.trial_used ? "Триал" : "Не начинал"}</span>}
+            {trialWeek(u) && <span className={"adm-uc-pill " + trialWeek(u)!.tone} title={trialText(u)}>{trialWeek(u)!.short}</span>}
             {u.billing_paused_at && <span className="adm-uc-pill orange">списания на паузе</span>}
             {u.autopay_status && AUTOPAY_LABEL[u.autopay_status] && <span className="adm-uc-pill slate">{AUTOPAY_LABEL[u.autopay_status]}</span>}
           </div>
