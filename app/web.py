@@ -59,6 +59,7 @@ from app.block import blocked_notice
 from app.maintenance import current_text
 from app.pay_methods import public_pay_methods, stars_price
 from app.vpn_apps import public_vpn_apps
+from app.android_dl import mount_android
 from app.trust import take_trust, trust_info
 
 logger = logging.getLogger("rm-shop.web")
@@ -2025,6 +2026,7 @@ def build_web_app() -> web.Application:
         app.router.add_post("/api/gifts/{code}/share", api_gift_share)
         app.router.add_post("/api/gifts/{code}/thanks", api_gift_thanks)
         app.router.add_static("/static", WEBAPP_DIR)
+        mount_android(app)
     else:
         app.router.add_get("/", health)
     app.router.add_static("/icons", WEBAPP_DIR / "icons")

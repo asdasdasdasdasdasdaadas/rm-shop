@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Лягушка VPN для Android</title>
+<link rel="icon" href="/icons/frog.png">
+<!-- The download page of the Android app (app/android_dl.py serves it and the APK). Colours are the cabinet's (cab.css). -->
+<style>
+  :root { --bg: #F2F3F5; --card: #fff; --text: #111215; --muted: #6B717C; --line: #E4E6EA; --green: #22A95A; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1C1E23; --text: #fff; --muted: #9AA0AB; --line: #2A2D33; --green: #3CCF74; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 -apple-system, "SF Pro Text", system-ui, Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; padding: max(20px, env(safe-area-inset-top)) 16px 32px; }
+  main { max-width: 440px; margin: 0 auto; }
+  .hero { border-radius: 26px; padding: 28px 22px 22px; text-align: center; color: #fff;
+    background: linear-gradient(160deg, #5fd38d 0%, #28a464 58%, #16804a 100%); }
+  .hero img { width: 84px; height: 84px; }
+  h1 { font-size: 26px; margin: 10px 0 2px; letter-spacing: -.3px; }
+  .sub { opacity: .88; margin: 0; }
+  .dl { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 20px; height: 54px; border-radius: 99px;
+    background: #fff; color: #1d2340; font-weight: 700; font-size: 17px; text-decoration: none; }
+  .dl:active { transform: scale(.98); }
+  .dl[aria-disabled="true"] { opacity: .6; pointer-events: none; }
+  .meta { font-size: 13px; opacity: .8; margin-top: 10px; min-height: 18px; }
+  .card { background: var(--card); border-radius: 20px; padding: 6px 18px; margin-top: 14px; }
+  .step { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+  .step:first-child { border-top: 0; }
+  .n { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--green); color: #fff; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .step b { display: block; }
+  .step span { color: var(--muted); font-size: 14px; }
+  .note { color: var(--muted); font-size: 13px; text-align: center; margin: 16px 8px 0; }
+  .warn { display: none; background: var(--card); border-radius: 16px; padding: 12px 16px; margin-top: 14px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <section class="hero">
+    <img src="/icons/frog.png" alt="">
+    <h1>Лягушка VPN</h1>
+    <p class="sub">Приложение для Android: одна кнопка — и VPN работает</p>
+    <a class="dl" id="dl" href="/android/FrogVPN.apk" download>Скачать для Android</a>
+    <div class="meta" id="meta"></div>
+  </section>
+  <div class="warn" id="warn">Это приложение для Android. Откройте эту страницу на телефоне с Android, чтобы скачать его.</div>
+  <section class="card">
+    <div class="step"><div class="n">1</div><div><b>Скачайте файл</b><span>Кнопка выше. Если браузер спросит, сохранить ли файл, — нажмите «Скачать».</span></div></div>
+    <div class="step"><div class="n">2</div><div><b>Установите</b><span>Откройте скачанный файл. Android попросит разрешить установку из этого источника — включите и вернитесь назад.</span></div></div>
+    <div class="step"><div class="n">3</div><div><b>Добавьте подписку</b><span>Скопируйте ссылку подписки в боте или в личном кабинете и откройте приложение — оно предложит вставить её. Кнопка «Добавить в Лягушку VPN» на сайте добавит подписку сама.</span></div></div>
+  </section>
+  <p class="note">Обновления приложение покажет само: на главном экране появится кнопка «Обновить».</p>
+</main>
+<script>
+  const dl = document.getElementById("dl"), meta = document.getElementById("meta");
+  if (!/android/i.test(navigator.userAgent)) document.getElementById("warn").style.display = "block";
+  fetch("/android/latest.json", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((j) => {
+    if (!j) { dl.setAttribute("aria-disabled", "true"); dl.textContent = "Скоро здесь"; return; }
+    const mb = j.size ? ` · ${(j.size / 1048576).toFixed(0)} МБ` : "";
+    meta.textContent = `Версия ${j.versionName}${mb}`;
+  }).catch(() => {});
+</script>
+</body>
+</html>
