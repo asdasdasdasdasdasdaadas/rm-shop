@@ -520,7 +520,9 @@ async def handle_query(bot: Bot, user_id: int, data: str) -> dict[str, Any]:
         if head == "k":
             if await db.close_user_ticket(user_id, tid):
                 from app.handlers.tickets import close_support
+                from app.tickets import note_closed
                 close_support(user_id)
+                await note_closed(bot, tid, by_user=True)
         elif head == "v":
             if not raw_score.isdigit() or not 1 <= int(raw_score) <= 5:
                 return {"e": "Выберите оценку от 1 до 5"}

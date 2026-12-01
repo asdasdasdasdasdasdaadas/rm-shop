@@ -657,7 +657,26 @@ async def api_me(request: web.Request) -> web.Response:
                              entry="app", payload=getattr(parsed, "start_param", None) or "")
     await db.accept_legal_after_notice(telegram_id)
     from app.legal_notice import hide_legal_messages
-    await hide_legal_messages(bot, telegram_id)
+    # Telegram and CISPay calls that do not depend on each other run alongside the panel and database work.
+    side = asyncio.gather(_quietly(hide_legal_messages(bot, telegram_id), "legal"),
+                          _avatar_url(bot, telegram_id),
+                          _autopay_view(telegram_id, request.app.get("rp")))
+    try:
+        return await _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side)
+    finally:
+        if not side.done():
+            side.cancel()
+
+
+async def _quietly(coro, what: str):
+    try:
+        return await coro
+    except Exception:
+        logger.debug("Кабинет: %s не выполнилось", what, exc_info=True)
+        return None
+
+
+async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -> web.Response:
     local = await db.get_user(telegram_id)
     await _note_cabinet(telegram_id)
     await fetch_panel(rw, telegram_id, local=local, allow_stale=True)
@@ -692,7 +711,7 @@ async def api_me(request: web.Request) -> web.Response:
             }
         )
 
-    photo = await _avatar_url(bot, telegram_id)
+    _hidden, photo, ap_view = await side
 
     name = " ".join(x for x in [tg_user.first_name, tg_user.last_name] if x) if tg_user else ""
     username = f"@{tg_user.username}" if tg_user and tg_user.username else ""
@@ -724,7 +743,6 @@ async def api_me(request: web.Request) -> web.Response:
         await db.ensure_referral_earned(telegram_id, earned)
     ref_view["referral_earned"] = earned
 
-    ap_view = await _autopay_view(telegram_id, request.app.get("rp"))
     return web.json_response(
         {
             "ok": True,
@@ -1551,25 +1569,24 @@ async def api_tickets(request: web.Request) -> web.Response:
     telegram_id, denied = await _require_tickets(request)
     if denied:
         return denied
-    items = await db.user_list_tickets(telegram_id)
+    from app import support_questions
+    from app.tickets import is_typing, reply_minutes, serialize_messages
+
+    items, minutes, qs = await asyncio.gather(
+        db.user_list_tickets(telegram_id), reply_minutes(), support_questions.for_user(telegram_id))
     current = None
     row = next((i for i in items if i.get("status") != "closed"), None)
     if row is None and items:
         row = items[0]
     if row:
-        from app.tickets import serialize_messages
-
         tid = int(row["id"])
-        from app.tickets import is_typing
-
         current = {
             **row,
             "messages": serialize_messages(await db.list_ticket_messages(tid), for_admin=False),
             "typing": row.get("status") != "closed" and is_typing(tid),
         }
-    from app.tickets import reply_minutes
-
-    return web.json_response({"ok": True, "items": items, "current": current, "reply_minutes": await reply_minutes()})
+    return web.json_response({"ok": True, "items": items, "current": current, "reply_minutes": minutes,
+                              "questions": {**support_questions.public(), "questions": qs}})
 
 
 async def api_ticket_send(request: web.Request) -> web.Response:
@@ -1582,6 +1599,11 @@ async def api_ticket_send(request: web.Request) -> web.Response:
     from app.connection_help import support_context
     if text or files:
         text += await support_context(telegram_id, request.get("connection_context"))
+        answers = request.get("support_answers")
+        if isinstance(answers, dict) and answers.get("topic"):
+            from app import support_questions
+            text += support_questions.summary(answers.get("topic"), answers.get("a"),
+                                              await support_questions.for_user(telegram_id))
     local = await db.get_user(telegram_id)
     bot: Bot = request.app["bot"]
 
@@ -1638,8 +1660,9 @@ async def api_ticket_action(request: web.Request) -> web.Response:
     if body.get("action") == "close":
         updated = await db.close_user_ticket(telegram_id, ticket_id)
         if updated:
-            from app.tickets import notify_ticket_closed
+            from app.tickets import note_closed, notify_ticket_closed
             await notify_ticket_closed(request.app.get("bot"), updated)
+            await note_closed(request.app.get("bot"), ticket_id, by_user=True)
     elif body.get("action") == "rate":
         try:
             updated = await db.rate_user_ticket(telegram_id, ticket_id, body.get("rating"))

@@ -417,11 +417,8 @@ async def cmd_pay(message: Message) -> None:
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     """/help from the command menu: the next message goes to support."""
-    from app.handlers.tickets import open_support
-    from app.keyboards import help_ticket_cancel_keyboard
-    from app.notices import notice_text
-    open_support(message.from_user.id)
-    await message.answer(notice_text("help_other"), reply_markup=help_ticket_cancel_keyboard())
+    from app.handlers.tickets import start_support
+    await start_support(message, message.from_user.id)
 
 
 def _ton_amount_message(message: Message) -> bool:

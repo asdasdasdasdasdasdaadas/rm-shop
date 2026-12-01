@@ -318,7 +318,7 @@
   // ---------- wizard and pay state ----------
   const wiz = { platform: "ios", client: "", url: "", connect: "", deviceId: null, title: "", fromOffer: false, has: false };
   const pay = { amount: 0, custom: false, method: "", url: "", base: 0, kind: "", ap: false };
-  const support = { files: [], context: null, poll: 0, draft: "" };
+  const support = { files: [], context: null, poll: 0, draft: "", qs: null, q: { topic: "", a: {}, skip: false } };
 
   // =====================================================================
   // screens
@@ -1899,9 +1899,7 @@
       const msgs = (t && t.messages) || [];
       if (!p.loaded) chat = `<div class="empty"><span class="typing"><span></span><span></span><span></span></span></div>`;
       else if (!msgs.length) {
-        chat = `<div class="empty">${support.context ? "Опишите, что не получилось. Устройство, приложение и этап настройки приложим сами." :
-          t && t.status === "closed" ? "Нужна помощь? Выберите тему или напишите — откроем новое обращение." : "Что случилось? Выберите тему или опишите своими словами"}</div>` +
-          (support.context ? "" : `<div class="sp-topics">${SP_TOPICS.map(([e, label], i) => `<button type="button" data-act="sptopic" data-v="${i}">${e} ${label}</button>`).join("")}</div>`);
+        chat = support.context ? `<div class="empty">Опишите, что не получилось. Устройство, приложение и этап настройки приложим сами.</div>` : spAsk(t);
       } else {
         let last = "";
         msgs.forEach((m) => {
@@ -1954,13 +1952,39 @@
     },
   };
   function scrollChat() { requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight)); }
+  // Topics until /api/tickets brings the full list with questions (the same as the bot asks).
   const SP_TOPICS = [
-    ["🔌", "Не подключается", "VPN не подключается. "],
-    ["🐢", "Медленно работает", "VPN работает медленно. "],
-    ["💳", "Не пришли деньги", "Пополнил баланс, но деньги не пришли. "],
-    ["📱", "Новое устройство", "Хочу подключить ещё одно устройство. "],
-    ["❓", "Другое", ""],
+    { id: "connect", e: "🔌", label: "Не подключается" },
+    { id: "slow", e: "🐢", label: "Медленно работает" },
+    { id: "pay", e: "💳", label: "Оплата и баланс" },
+    { id: "device", e: "📱", label: "Новое устройство" },
+    { id: "other", e: "❓", label: "Другое" },
   ];
+  function spAfterAnswer() {
+    rerender(false);
+    const q = support.q;
+    if (q.skip || !spPlan().some((x) => q.a[x.id] == null)) { const ta = cur.el.querySelector("#msg"); if (ta) ta.focus(); }
+    scrollChat();
+  }
+  const spTopics = () => (support.qs && support.qs.topics) || SP_TOPICS;
+  const spPlan = () => ((support.qs && support.qs.questions) || []).filter((q) => q.topics.includes(support.q.topic));
+  // A few taps before the first message: topic, device, app, since when. Answers go with the message.
+  function spAsk(t) {
+    const q = support.q;
+    if (!q.topic) {
+      return `<div class="empty">${t && t.status === "closed" ? "Нужна помощь? Выберите тему — так поможем быстрее, или сразу напишите." : "Что случилось? Выберите тему — так поможем быстрее, или сразу опишите своими словами."}</div>` +
+        `<div class="sp-topics">${spTopics().map((x) => `<button type="button" data-act="sptopic" data-v="${esc(x.id)}">${x.e} ${esc(x.label)}</button>`).join("")}</div>`;
+    }
+    const topic = spTopics().find((x) => x.id === q.topic) || { e: "", label: "" };
+    const plan = spPlan();
+    const done = [`${topic.e} ${esc(topic.label)}`].concat(plan.filter((x) => q.a[x.id] != null).map((x) => esc(x.options[q.a[x.id]] || "")));
+    const next = q.skip ? null : plan.find((x) => q.a[x.id] == null);
+    const head = `<div class="sp-topics sp-done">${done.map((d) => `<span>${d}</span>`).join("")}<button type="button" class="lnk" data-act="spreset">Изменить</button></div>`;
+    if (!next) return head + `<div class="empty">Теперь опишите своими словами, что видите на экране. Можно приложить скриншот.</div>`;
+    return head + `<div class="empty">${esc(next.q)}</div>` +
+      `<div class="sp-topics">${next.options.map((o, i) => `<button type="button" data-act="spans" data-v="${esc(next.id)}:${i}">${esc(o)}</button>`).join("")}</div>` +
+      `<div class="sp-topics"><button type="button" class="lnk" data-act="spskip">Пропустить вопросы</button></div>`;
+  }
   // «✓✓» once support has opened the dialog after the message was sent.
   const spSeen = (t, d) => { const seen = parseDate(t && t.admin_seen_at); return !!(seen && d && seen >= d); };
   const spThumbs = new WeakMap();
@@ -1984,7 +2008,9 @@
       const before = spKey(cur.params.ticket);
       cur.params.ticket = data.current || null;
       cur.params.reply = data.reply_minutes || 0;
-      const changed = !cur.params.loaded || before !== spKey(cur.params.ticket);
+      const gotQs = !!(data.questions && !support.qs);
+      if (gotQs) support.qs = data.questions;
+      const changed = !cur.params.loaded || gotQs || before !== spKey(cur.params.ticket);
       cur.params.loaded = true;
       if (changed) { rerender(false); scrollChat(); } else spPatch(cur.params.ticket);
     } catch (e) {
@@ -2580,6 +2606,7 @@
   }
   function back() {
     haptic();
+    if (!me && !sheetEl) return;   // support opened before the cabinet loaded: nothing to go back to yet
     if (sheetEl) { closeSheet(); return; }
     const prev = stack.pop();
     if (!prev) { if (cur && cur.key !== "home") go("home", {}, "b"); return; }
@@ -2843,14 +2870,15 @@
     resume,
     hfilter(b) { haptic(); cur.params.filter = b.dataset.v; rerender(false); },
     support: () => openSupport(),
-    sptopic(b) {
+    sptopic(b) { haptic(); support.q = { topic: b.dataset.v, a: {}, skip: false }; spAfterAnswer(); },
+    spans(b) {
       haptic();
-      const tp = SP_TOPICS[Number(b.dataset.v)];
-      if (!tp) return;
-      support.draft = tp[2];
-      const ta = cur.el.querySelector("#msg");
-      if (ta) { ta.value = tp[2]; ta.dispatchEvent(new Event("input")); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+      const [id, i] = String(b.dataset.v).split(":");
+      support.q.a[id] = Number(i);
+      spAfterAnswer();
     },
+    spskip() { haptic(); support.q.skip = true; spAfterAnswer(); },
+    spreset() { haptic(); support.q = { topic: "", a: {}, skip: false }; rerender(false); },
     // A picture from the chat, big, without leaving the cabinet.
     spzoom(b) {
       haptic();
@@ -3055,6 +3083,7 @@
       const fd = new FormData();
       fd.append("text", text);
       if (support.context && support.context.device_id) fd.append("connection_context", JSON.stringify(support.context));
+      else if (support.q.topic) fd.append("answers", JSON.stringify({ topic: support.q.topic, a: support.q.a }));
       support.files.forEach((f) => fd.append("files", f, f.name));
       // Show the message right away; the server copy replaces it.
       const chat = cur.el.querySelector("#chat");
@@ -3065,7 +3094,7 @@
       }
       try {
         const data = await api("/api/tickets", { method: "POST", body: fd });
-        support.draft = ""; support.files = []; support.context = null;
+        support.draft = ""; support.files = []; support.context = null; support.q = { topic: "", a: {}, skip: false };
         if (cur && cur.key === "support") { cur.params.ticket = data.current || null; cur.params.loaded = true; rerender(true); scrollChat(); }
       } catch (e) { showErr(e); btn.disabled = false; }
     },
@@ -3814,6 +3843,7 @@
   // =====================================================================
   let loadSeq = 0;
   let entryDone = false;
+  let quickSupport = false;
   function onboardDone() { return store.get("onboard") === "1"; }
   async function load(quiet) {
     if (!inTelegram() && !lkToken) { go("login", {}, "x"); return; }
@@ -3827,6 +3857,8 @@
     if (me.brand_name) document.title = me.brand_name;
     if (me.first_device_thanks_pending) thanksArmed = true;
     nfPreload(me.friend_nft);
+    // Opened straight on support: the home screen is what «Назад» leads to now.
+    if (quickSupport) { quickSupport = false; if (cur && cur.key === "support") { stack = [{ key: "home", params: {} }]; syncBack(); return; } }
     if (!cur || SCR[cur.key].bare) { first(); return; }
     // Fresh data repaints screens that show it, only when something they show has changed.
     const s = SCR[cur.key];
@@ -3905,6 +3937,9 @@
   }, 30000);
 
   window.__cab = { go, back, get me() { return me; }, get cur() { return cur; }, load, toast, boom };
-  go("boot", {}, "x");
+  // «Поддержка» from the bot: the chat opens at once and the rest of the cabinet loads behind it.
+  if (new URLSearchParams(location.search).get("screen") === "support" && (inTelegram() || lkToken)) {
+    entryDone = true; quickSupport = true; openSupport();
+  } else go("boot", {}, "x");
   load().catch(failed);
 })();

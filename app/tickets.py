@@ -171,8 +171,19 @@ async def receive_user_message(
         except Exception:
             logger.debug("Не удалось подтвердить тикет %s", telegram_id, exc_info=True)
     if notify_admins and bot:
-        await _notify_admins(bot, ticket, text, created=created, source=source, files=saved)
+        notify = _notify_admins(bot, ticket, text, created=created, source=source, files=saved)
+        if source == "app":
+            _in_background(_safe(notify, ticket_id))
+        else:
+            await notify
     return ticket
+
+
+async def _safe(coro, ticket_id: int) -> None:
+    try:
+        await coro
+    except Exception:
+        logger.warning("Обращение #%s: уведомление поддержке не ушло", ticket_id, exc_info=True)
 
 
 async def _ack_new_ticket(bot: Bot, telegram_id: int, ticket_id: int) -> None:
@@ -225,7 +236,20 @@ async def receive_admin_reply(
             await bot.send_message(int(ticket["telegram_id"]), "Если вопрос решён, можно закрыть обращение.", reply_markup=ticket_close_keyboard(ticket_id))
         except Exception:
             logger.debug("Не удалось отправить ответ тикета %s", ticket_id, exc_info=True)
+    if bot and _channel():
+        await note_in_channel(bot, ticket_id, f"↩️ <b>Ответ #{ticket_id}</b> · {await _admin_name(bot, admin_id)}\n"
+                                              f"{escape(preview(text or ('Вложение' if files else ''), 300))}")
     return ticket
+
+
+async def _admin_name(bot: Bot, admin_id: int | None) -> str:
+    if not admin_id:
+        return "из админки"
+    try:
+        chat = await bot.get_chat(admin_id)
+        return escape(str(chat.first_name or chat.username or admin_id))
+    except Exception:
+        return str(admin_id)
 
 
 def ticket_close_keyboard(ticket_id: int):
@@ -267,6 +291,7 @@ async def close_ticket(bot: Bot | None, ticket_id: int, *, notify_user: bool = T
         return ticket
     await db.set_ticket_status(ticket_id, "closed")
     ticket = await db.get_ticket(ticket_id)
+    await note_closed(bot, ticket_id, by_user=False)
     if notify_user and ticket:
         await notify_ticket_closed(bot, ticket)
     return ticket
@@ -317,6 +342,79 @@ async def _deliver_files(
         await bot.send_message(chat_id, caption)
 
 
+def _channel():
+    """The «Канал обращений» from the settings (the live channel); None when it is not set."""
+    from app import live
+    return live._chat_id()
+
+
+def channel_keyboard(ticket_id: int) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="Ответить", callback_data=f"tkc:r:{ticket_id}"),
+             InlineKeyboardButton(text="Закрыть", callback_data=f"tkc:c:{ticket_id}")]]
+    base = (get_settings().webapp_public_url or "").rstrip("/")
+    if base:
+        rows.append([InlineKeyboardButton(text="Открыть в админке", url=f"{base}/admin")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ticket id -> the channel post about it, so answers and closing are threaded under it (lost on restart: then plain posts).
+_channel_posts: dict[int, int] = {}
+
+
+def channel_text(ticket: dict, body: str, *, created: bool, source: str, files: int = 0) -> str:
+    from app import live
+    tid = int(ticket["id"])
+    head = f"🆕 <b>Новое обращение #{tid}</b>" if created else f"💬 <b>Сообщение в обращение #{tid}</b>"
+    src = "кабинет" if source == "app" else "бот"
+    text = str(body or "").strip()
+    if len(text) > 1500:
+        text = text[:1499] + "…"
+    if not text and files:
+        text = "Вложение"
+    lines = [head, live._who(ticket, int(ticket["telegram_id"])), f"Откуда: {src}"]
+    if files:
+        lines.append(f"Файлов: {files}")
+    return "\n".join(lines) + "\n\n" + escape(text or "—")
+
+
+async def _notify_channel(bot: Bot, chat, ticket: dict, body: str, *, created: bool, source: str,
+                          files: list[dict]) -> bool:
+    tid = int(ticket["id"])
+    text = channel_text(ticket, body, created=created, source=source, files=len(files))
+    reply_to = None if created else _channel_posts.get(tid)
+    try:
+        sent = await bot.send_message(chat, text, parse_mode="HTML", reply_markup=channel_keyboard(tid),
+                                      reply_to_message_id=reply_to, allow_sending_without_reply=True)
+    except Exception as exc:
+        from app.tg_err import telegram_fail_reason
+        logger.warning("Канал обращений: не отправилось #%s (%s)", tid, telegram_fail_reason(exc))
+        return False
+    if created or tid not in _channel_posts:
+        _channel_posts[tid] = int(getattr(sent, "message_id", 0) or 0) or _channel_posts.get(tid, 0)
+    if files:
+        try:
+            await _deliver_files(bot, chat, "", files)
+        except Exception:
+            logger.debug("Канал обращений: файлы #%s не отправились", tid, exc_info=True)
+    return True
+
+
+async def note_closed(bot: Bot | None, ticket_id: int, *, by_user: bool) -> None:
+    await note_in_channel(bot, ticket_id, f"✅ Обращение #{int(ticket_id)} закрыто" + (" клиентом" if by_user else ""))
+
+
+async def note_in_channel(bot: Bot | None, ticket_id: int, text: str) -> None:
+    """A line under the ticket's post: who answered, that it was closed."""
+    chat = _channel()
+    if not bot or not chat:
+        return
+    try:
+        await bot.send_message(chat, text, parse_mode="HTML", reply_to_message_id=_channel_posts.get(int(ticket_id)),
+                               allow_sending_without_reply=True)
+    except Exception:
+        logger.debug("Канал обращений: заметка #%s не отправилась", ticket_id, exc_info=True)
+
+
 async def _notify_admins(
     bot: Bot,
     ticket: dict,
@@ -326,6 +424,10 @@ async def _notify_admins(
     source: str,
     files: list[dict] | None = None,
 ) -> None:
+    chat = _channel()
+    if chat and await _notify_channel(bot, chat, ticket, body, created=created, source=source, files=files or []):
+        return
+    # No channel (or it refused): to each admin in the bot, as before.
     settings = get_settings()
     tid = int(ticket["id"])
     who = escape(str(ticket.get("first_name") or "—"))
@@ -358,6 +460,17 @@ async def _notify_admins(
             await _deliver_files(bot, admin_id, text, files or [])
         except Exception:
             continue
+
+
+_bg: set = set()
+
+
+def _in_background(coro) -> None:
+    """Telegram sends that the person need not wait for (the cabinet answers right after saving)."""
+    import asyncio
+    task = asyncio.get_running_loop().create_task(coro)
+    _bg.add(task)
+    task.add_done_callback(_bg.discard)
 
 
 async def parse_ticket_request(request: web.Request) -> tuple[str, str, list[dict]]:
@@ -397,6 +510,10 @@ async def parse_ticket_request(request: web.Request) -> tuple[str, str, list[dic
             request["connection_context"] = json.loads(fields.get("connection_context") or "null")
         except (ValueError, TypeError):
             pass
+        try:
+            request["support_answers"] = json.loads(fields.get("answers") or "null")
+        except (ValueError, TypeError):
+            pass
         return fields.get("text") or "", fields.get("action") or "reply", files
     try:
         body = await request.json()
@@ -404,6 +521,7 @@ async def parse_ticket_request(request: web.Request) -> tuple[str, str, list[dic
         body = {}
     body = body if isinstance(body, dict) else {}
     request["connection_context"] = body.get("connection_context")
+    request["support_answers"] = body.get("answers")
     return (
         str(body.get("text") or "").strip(),
         str(body.get("action") or "reply").strip() or "reply",

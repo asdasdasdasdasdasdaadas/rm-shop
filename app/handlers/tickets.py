@@ -41,10 +41,7 @@ def _support_hint_keyboard() -> InlineKeyboardMarkup:
 @router.callback_query(F.data == "support_ticket")
 async def support_hint(callback: CallbackQuery) -> None:
     await callback.answer()
-    await _open_help_ticket(
-        callback,
-        "Обращение в поддержку.",
-    )
+    await start_support(callback.message, callback.from_user.id)
 
 
 @router.callback_query(F.data == "help:connect")
@@ -63,27 +60,114 @@ async def help_connect(callback: CallbackQuery) -> None:
 @router.callback_query(F.data == "help:other")
 async def help_other(callback: CallbackQuery) -> None:
     await callback.answer()
-    await _open_help_ticket(
-        callback,
-        "Другая проблема. Человек ещё не подключился.",
-    )
+    await start_support(callback.message, callback.from_user.id, topic="other")
 
 
-async def _open_help_ticket(callback: CallbackQuery, body: str) -> None:
-    # Viewing help is not a support request: the message handler opens
-    # the ticket only when the user sends actual text or an attachment.
-    open_support(callback.from_user.id)
-    await callback.message.answer(
-        notice_text("help_other"),
-        reply_markup=help_ticket_cancel_keyboard(),
-    )
+# ---------- short questions before the first message ----------
+# telegram id -> {"topic", "answers", "qs", "at"}: what the person picked with the buttons; the answers go
+# with their first message to support. Kept as long as the support window.
+_flows: dict[int, dict] = {}
 
 
-@router.callback_query(F.data == "help_ticket_cancel")
-async def help_ticket_cancel(callback: CallbackQuery) -> None:
-    await callback.answer("Отменено")
-    close_support(callback.from_user.id)
-    await callback.message.edit_text("Обращение отменено. Если понадобится помощь — нажмите «Поддержка» в меню.")
+def _flow(telegram_id: int) -> dict | None:
+    item = _flows.get(int(telegram_id))
+    if item and time.monotonic() - item["at"] > SUPPORT_SECONDS:
+        _flows.pop(int(telegram_id), None)
+        return None
+    return item
+
+
+def pop_answers(telegram_id: int) -> str:
+    """«Уточнения» for the ticket, once: the first message after the questions carries them."""
+    from app import support_questions
+    item = _flow(telegram_id)
+    _flows.pop(int(telegram_id), None)
+    if not item or not item.get("topic"):
+        return ""
+    return support_questions.summary(item["topic"], item.get("answers"), item.get("qs") or [])
+
+
+def _topics_keyboard() -> InlineKeyboardMarkup:
+    from app.support_questions import TOPICS
+    rows = [[InlineKeyboardButton(text=f"{e} {label}", callback_data=f"sq:t:{key}")] for key, e, label in TOPICS]
+    rows.append([InlineKeyboardButton(text="Сразу написать", callback_data="sq:w")])
+    rows.append([InlineKeyboardButton(text="Отменить", callback_data="help_ticket_cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _question_keyboard(q: dict) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+    for i, label in enumerate(q["options"]):
+        row.append(InlineKeyboardButton(text=label, callback_data=f"sq:a:{q['id']}:{i}"))
+        # short labels two in a row, long ones alone
+        if len(row) == 2 or len(label) > 18:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton(text="Пропустить вопросы", callback_data="sq:w")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+TOPIC_PROMPT = "💬 Что случилось? Выберите тему — так поддержка поможет быстрее.\n\nИли просто напишите сообщение."
+
+
+async def start_support(message: Message, telegram_id: int, *, topic: str | None = None) -> None:
+    """«Поддержка»: the next message goes to support; with no open dialog, a few questions with buttons first."""
+    open_support(telegram_id)
+    if await db.has_open_ticket(telegram_id):
+        _flows.pop(int(telegram_id), None)
+        await message.answer(notice_text("help_other"), reply_markup=help_ticket_cancel_keyboard())
+        return
+    from app import support_questions
+    _flows[int(telegram_id)] = {"topic": None, "answers": {}, "qs": await support_questions.for_user(telegram_id),
+                                "at": time.monotonic()}
+    if topic:
+        _flows[int(telegram_id)]["topic"] = topic
+        text, markup = _next_step(int(telegram_id))
+        await message.answer(text, reply_markup=markup)
+        return
+    await message.answer(TOPIC_PROMPT, reply_markup=_topics_keyboard())
+
+
+def _next_step(telegram_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    from app import support_questions
+    item = _flows.get(telegram_id) or {}
+    picked = item.get("answers") or {}
+    left = [q for q in support_questions.plan(item.get("topic") or "", item.get("qs") or []) if q["id"] not in picked]
+    if left:
+        q = left[0]
+        return q["q"], _question_keyboard(q)
+    return notice_text("help_other"), help_ticket_cancel_keyboard()
+
+
+async def _show(callback: CallbackQuery, text: str, markup: InlineKeyboardMarkup) -> None:
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        await callback.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("sq:"))
+async def support_question(callback: CallbackQuery) -> None:
+    from app.support_questions import TOPIC_LABEL
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    await callback.answer()
+    open_support(uid)
+    item = _flow(uid)
+    if parts[1] == "w" or item is None:
+        # «Сразу написать», or the questions are too old: just the message.
+        await _show(callback, notice_text("help_other"), help_ticket_cancel_keyboard())
+        return
+    item["at"] = time.monotonic()
+    if parts[1] == "t" and len(parts) == 3 and parts[2] in TOPIC_LABEL:
+        item["topic"], item["answers"] = parts[2], {}
+    elif parts[1] == "a" and len(parts) == 4 and parts[3].isdigit():
+        item["answers"][parts[2]] = int(parts[3])
+    text, markup = _next_step(uid)
+    await _show(callback, text, markup)
 
 
 @router.callback_query(F.data.startswith("ticket_close:"))
@@ -124,7 +208,69 @@ async def user_close_ticket(callback: CallbackQuery) -> None:
         return
     await callback.answer("Обращение закрыто")
     close_support(callback.from_user.id)
+    from app.tickets import note_closed
+    await note_closed(callback.bot, ticket_id, by_user=True)
     await callback.message.edit_text(f"Обращение №{ticket_id} закрыто.\nОцените помощь: 1 — плохо, 5 — отлично.", reply_markup=ticket_rating_keyboard(ticket_id))
+
+
+# ---------- the «Канал обращений»: «Ответить» and «Закрыть» under a ticket's post ----------
+
+@router.callback_query(F.data.startswith("tkc:"))
+async def channel_ticket_action(callback: CallbackQuery) -> None:
+    from app.config import get_settings
+    from app import widgets_more
+    from app.tickets import close_ticket
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    if uid not in get_settings().admin_id_set:
+        await callback.answer("Отвечать могут только администраторы бота", show_alert=True)
+        return
+    if len(parts) != 3 or not parts[2].isdigit():
+        await callback.answer("Некорректное обращение", show_alert=True)
+        return
+    action, tid = parts[1], int(parts[2])
+    if action == "x":
+        widgets_more.stop_reply(uid)
+        await callback.answer("Отменено")
+        try:
+            await callback.message.edit_text(f"Ответ на обращение #{tid} отменён.")
+        except Exception:
+            pass
+        return
+    ticket = await widgets_more._ticket(tid)
+    if not ticket:
+        await callback.answer("Обращение не найдено", show_alert=True)
+        return
+    if action == "c":
+        await close_ticket(callback.bot, tid)
+        widgets_more.stop_reply(uid)
+        await callback.answer("Обращение закрыто")
+        return
+    if action != "r":
+        await callback.answer()
+        return
+    # «Ответить»: the admin's next message to the bot goes to the client, as with «Ответить здесь» on the card.
+    widgets_more._replying[uid] = (tid, time.monotonic() + widgets_more.REPLY_SECONDS)
+    from html import escape
+    from app.tickets import preview
+    last = preview(str(ticket.get("last_user_body") or ""), 300)
+    name = escape(str(ticket.get("first_name") or "клиент"))
+    try:
+        await callback.bot.send_message(
+            uid,
+            f"✍️ <b>Ответ на обращение #{tid}</b> · {name}\n\n"
+            f"Последнее сообщение: {escape(last)}\n\n"
+            "Напишите ответ следующим сообщением — он уйдёт клиенту. Можно с фото или файлом.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Отменить", callback_data=f"tkc:x:{tid}")]]),
+        )
+    except Exception:
+        widgets_more.stop_reply(uid)
+        await callback.answer("Не могу написать вам в личку: откройте бота и нажмите «Старт», потом снова «Ответить».",
+                              show_alert=True)
+        return
+    await callback.answer("Напишите ответ в личке бота")
 
 
 @router.callback_query(F.data.startswith("ticket_rate:"))
@@ -193,7 +339,7 @@ async def ticket_from_chat(message: Message) -> None:
             telegram_id=message.from_user.id,
             username=message.from_user.username,
             first_name=message.from_user.first_name,
-            body=text,
+            body=text + pop_answers(uid),
             source="bot",
             attachments=files,
         )

@@ -204,7 +204,7 @@ class MaintenanceMiddleware(BaseMiddleware):
             return await handler(event, data)
         if not await db.flag_on("maintenance"):
             return await handler(event, data)
-        if isinstance(inner, CallbackQuery) and (inner.data or "") == "support_ticket":
+        if isinstance(inner, CallbackQuery) and ((inner.data or "") == "support_ticket" or (inner.data or "").startswith("sq:")):
             return await handler(event, data)
         if isinstance(inner, Message):
             body = (inner.text or inner.caption or "").strip()
