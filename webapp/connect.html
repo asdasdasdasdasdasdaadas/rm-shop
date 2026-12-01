@@ -235,7 +235,8 @@
     if (S.phase === "declined") {
       m.h = "Добавить ключ в " + esc(a.name) + "?"; m.p = esc(a.name) + " стоит на этом iPhone. Нажмите — он откроется, и ключ появится в нём сам.";
       m.acts.push({ t: "Добавить ключ в " + esc(a.name), act: "open" });
-      m.acts.push({ t: "Искать другие приложения", act: "more", k: "lnk" });
+      var left = scan.get();
+      m.acts.push({ t: left && left.q.length > 1 ? "Искать другие приложения" : "Установить другое приложение", act: "more", k: "lnk" });
       return m;
     }
     if (S.phase === "next") {
@@ -413,6 +414,11 @@
 
   // ---------- looking for the apps ----------
   function stopTimer() { if (S.timer) { clearTimeout(S.timer); S.timer = 0; } }
+  // The page going away counts as «the app opened» only this soon after its link was opened: a person who switches
+  // to Telegram or locks the screen in the middle of the search has not found anything.
+  var TAKEOVER_MS = 5000, TAKEOVER_PHONE_MS = 2500;
+  function openLink(a) { S.triedAt = Date.now(); try { window.location.href = deepLink(a); } catch (_e) {} }
+  function tookOver() { return S.action === "app" && S.cur && !S.reloading && S.triedAt && Date.now() - S.triedAt < (MOBILE[S.os] ? TAKEOVER_PHONE_MS : TAKEOVER_MS); }
   function look(only) {
     var list = looks().filter(function (a) { return !only || a.id === only; });
     if (!list.length) return;
@@ -440,18 +446,22 @@
   };
   function step() {
     var v = scan.get();
+    if (v && !v.q.length && v.declined && v.declined.length) {
+      // Every app was checked and the person said «Отменить» to one that is installed: it is there — offer it, not a store.
+      scan.drop(); S.cur = ""; S.queue = []; S.app = v.declined[0]; S.phase = "declined"; return render();
+    }
     if (!v || !v.q.length) { scan.drop(); S.cur = ""; S.queue = []; S.phase = "look"; return next(); }
     var a = byId(v.q[0]);
     if (!a) { v.q.shift(); scan.save(v); return step(); }
-    S.cur = a.id; S.queue = []; S.phase = "look"; S.action = "app"; S.left = false; S.asked = false;
+    S.cur = a.id; S.queue = []; S.phase = "look"; S.action = "app"; S.left = false; S.asked = false; S.triedAt = 0;
     S.of = v.n; S.at = v.n - v.q.length + 1; S.order = v.all || [];
     render();
     S.timer = setTimeout(function () {
-      try { window.location.href = deepLink(a); } catch (_e) {}
+      openLink(a);
       S.timer = setTimeout(function () {
         if (S.asked || S.left) return;
         v.q.shift(); v.at = Date.now(); scan.save(v);
-        location.reload();
+        S.reloading = true; location.reload();
       }, 1200);
     }, 250);
   }
@@ -476,9 +486,14 @@
   }
   function lookFurther() {
     var v = scan.get();
-    if (!v) { S.phase = "none"; return render(); }
+    if (!v) {
+      // Nothing left to look at: the install screen, with another app than the one just turned down.
+      var skip = S.app, other = looks().filter(function (a) { return a.id !== skip && storeLink(a); })[0];
+      S.app = (other || {}).id || skip; S.phase = "none"; return render();
+    }
+    if (S.app && (v.declined || []).indexOf(S.app) < 0) v.declined = (v.declined || []).concat([S.app]);
     v.q.shift(); delete v.pending; v.at = Date.now(); scan.save(v);
-    location.reload();
+    S.reloading = true; location.reload();
   }
   // One app, opened inside the tap itself: iPhone lets a page open an app reliably only on a tap.
   function tryNow(id) {
@@ -486,9 +501,10 @@
     if (!a || !a.deep_link) return;
     stopTimer();
     S.queue = []; S.cur = id; S.res[id] = "try"; S.app = id; S.phase = "look"; S.action = "app"; S.left = false; S.tapped = id;
+    S.asked = false; S.triedAt = 0;
     render();
     if (demo) { S.timer = setTimeout(function () { if (H.found === id) return found(id); next(); }, 1500); return; }
-    try { window.location.href = deepLink(a); } catch (_e) {}
+    openLink(a);
     S.timer = setTimeout(next, S.os === "ios" ? 4000 : 2500);
   }
   function next() {
@@ -510,10 +526,10 @@
       if (t && S.res[t.id] === "no") toast(t.name + " на этом телефоне нет");
       return;
     }
-    S.res[S.cur] = "try"; S.left = false;
+    S.res[S.cur] = "try"; S.left = false; S.triedAt = 0;
     render();
     if (demo) { S.timer = setTimeout(function () { if (H.found === S.cur) return found(S.cur); next(); }, 1500); return; }
-    try { window.location.href = deepLink(byId(S.cur)); } catch (_e) {}
+    openLink(byId(S.cur));
     // iOS asks «Открыть в …?» first; a computer's browser may take ~3 s to ask «Открыть приложение?» after a few misses.
     S.timer = setTimeout(next, S.os === "ios" ? 2800 : MOBILE[S.os] ? 2000 : 4000);
   }
@@ -528,6 +544,19 @@
     S.left = true;
     if (S.phase === "look") stopTimer();
     S.opened = (S.phase === "ask" || S.phase === "declined") && Date.now() - (S.closedAt || 0) < 4000;
+    // The app took over right after its link: that is the find. Said now — whoever adds the key usually stays
+    // in the app and never comes back to this page, so waiting for the return lost most of the finds.
+    if (S.cur && !S.reloading && (S.opened || (S.phase === "look" && tookOver()))) found(S.cur);
+  }
+  // Back in the middle of the search after leaving for something else: try the same app again, nothing is skipped.
+  function resume() {
+    if (chain()) {
+      var i = Math.max(0, (S.order || []).indexOf(S.cur));
+      scan.save({ q: (S.order && S.order.length ? S.order : [S.cur]).slice(i), n: S.of || 1, all: S.order, at: Date.now() });
+      S.reloading = true; location.reload();   // the iPhone opens one link per page load
+      return;
+    }
+    S.action = "app"; S.queue.unshift(S.cur); S.cur = ""; S.timer = setTimeout(next, 400);
   }
   function cameBack() {
     if (!S.left) return;
@@ -538,13 +567,21 @@
       if (S.os === "ios" && S.os === S.auto) look(S.app); else render();
       return;
     }
-    if ((S.phase === "look" || S.phase === "ask" || S.opened) && S.cur) found(S.cur);
+    if (!S.cur) return;
+    if (S.opened) found(S.cur);
+    else if (S.phase === "ask") { stopTimer(); S.phase = "declined"; S.app = S.cur; S.cur = ""; render(); }   // left without answering «Открыть?»
+    else if (S.phase === "look") resume();
   }
   document.addEventListener("visibilitychange", function () { if (document.hidden) wentAway(); else cameBack(); });
-  window.addEventListener("pagehide", wentAway);
+  // The page itself goes away (closed, another address, the iPhone's reload between tries): no app opened —
+  // an app only hides the page, it does not unload it.
+  window.addEventListener("pagehide", function () { S.reloading = true; wentAway(); });
+  // Back from the browser's page cache: the page lives on, the next tries count again.
+  window.addEventListener("pageshow", function (e) { if (e.persisted) { S.reloading = false; cameBack(); } });
   // A computer: the app takes the focus, the tab stays visible.
-  window.addEventListener("blur", function () { if (!MOBILE[S.os] && S.phase === "look") wentAway(); });
-  window.addEventListener("focus", function () { if (!MOBILE[S.os]) cameBack(); else declined(); });
+  // Android: the app's window takes the focus even where the page is not reported hidden (some in-app browsers).
+  window.addEventListener("blur", function () { if ((!MOBILE[S.os] || S.os === "android") && S.phase === "look") wentAway(); });
+  window.addEventListener("focus", function () { if (!MOBILE[S.os] || S.os === "android") cameBack(); else declined(); });
   window.addEventListener("blur", function () { if (MOBILE[S.os]) asked(); });
   // Android Chrome came back through the intent's fallback: this app is not installed, try the next one at once.
   window.addEventListener("hashchange", function () {
@@ -614,6 +651,9 @@
       return;
     }
     var t = e.target.closest("[data-act]");
+    // A link out of the page (Telegram, a store) while looking: leaving through it is not an app opening.
+    var out = e.target.closest("a[href]");
+    if (out && (!t || t.dataset.act !== "store")) S.action = "link";
     if (!t) return;
     var act = t.dataset.act;
     if (act === "open" || act === "try") {

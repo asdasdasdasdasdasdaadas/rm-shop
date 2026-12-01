@@ -284,12 +284,24 @@ async def _remember_found(telegram_id: int, device: dict, app_id: object, os_id:
         await db.rename_device(telegram_id, int(device["id"]), None, None, app_id)
 
 
-async def _connect_found_at(telegram_id: int) -> str | None:
+CONNECT_FOUND_TRUST = timedelta(minutes=30)
+
+
+async def _connect_found_at(telegram_id: int, now: datetime | None = None) -> str | None:
+    """When the connect page put the key into an app — for half an hour. The cabinet hides «Завершим подключение?»
+    meanwhile; no traffic after that means the key did not take (or VPN was never switched on): the card is back."""
     try:
-        return await db.get_kv(f"connect_found_at:{int(telegram_id)}") or None
+        raw = await db.get_kv(f"connect_found_at:{int(telegram_id)}") or None
     except Exception:
         logger.debug("connect_found_at не прочитали", exc_info=True)
         return None
+    try:
+        at = datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+    if at is None or (now or datetime.now(timezone.utc)) - at > CONNECT_FOUND_TRUST:
+        return None
+    return raw
 
 
 async def webapp_connect(_request: web.Request) -> web.FileResponse:

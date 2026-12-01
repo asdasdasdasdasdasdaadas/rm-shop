@@ -89,6 +89,35 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(saved["connect_found:5"]), {"android": "incy", "ios": "happ"})
         db.rename_device.assert_awaited_once_with(5, 7, None, None, "happ")
 
+    async def test_found_hides_the_card_for_half_an_hour_only(self):
+        from datetime import datetime, timedelta, timezone
+        at = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        with patch.object(db, "get_kv", AsyncMock(return_value=at.isoformat())):
+            self.assertEqual(await web._connect_found_at(5, at + timedelta(minutes=20)), at.isoformat())
+            self.assertIsNone(await web._connect_found_at(5, at + timedelta(minutes=31)))  # no traffic: the card is back
+        for raw in (None, "", "not a date"):
+            with patch.object(db, "get_kv", AsyncMock(return_value=raw)):
+                self.assertIsNone(await web._connect_found_at(5, at))
+
+    def test_the_find_is_said_when_the_app_takes_over(self):
+        page = (web.WEBAPP_DIR / "connect.html").read_text(encoding="utf-8")
+        went = page[page.index("function wentAway()"):page.index("function resume()")]
+        self.assertIn("found(S.cur)", went)        # not only on the way back: most people stay in the app
+        self.assertIn("tookOver()", went)           # only right after the app's link was opened
+        took = page[page.index("function tookOver()"):page.index("function tookOver()") + 200]
+        for part in ('S.action === "app"', "!S.reloading", "TAKEOVER_MS"):
+            self.assertIn(part, took)               # not a store or Telegram link, not a reload, not minutes later
+        self.assertEqual(page.count("location.reload()"), page.count("S.reloading = true; location.reload()"))
+        self.assertEqual(page.count("window.location.href = deepLink"), 1)   # every try goes through openLink
+        self.assertIn('addEventListener("pagehide", function () { S.reloading = true;', page)   # closing is not a find
+        back = page[page.index("function cameBack()"):page.index('document.addEventListener("visibilitychange"')]
+        self.assertIn("resume()", back)             # back in the middle of the search: try the same app again
+        self.assertIn('S.phase = "declined"', back)  # left «Открыть?» unanswered: offered again, not a find
+        self.assertIn("v.declined", page)            # «Отменить» on an installed app: it is offered at the end, not a store
+        self.assertIn("TAKEOVER_PHONE_MS", page)
+        # Android in-app browsers may only take the focus away when the app opens (and give it back on return).
+        self.assertIn('(!MOBILE[S.os] || S.os === "android") && S.phase === "look") wentAway()', page)
+
     async def test_connect_stages_are_allowed_in_the_db(self):
         pool = SimpleNamespace(execute=AsyncMock())
         with patch.object(db, "_pool_req", return_value=pool):
