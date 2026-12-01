@@ -1,7 +1,8 @@
 """The Android app «Лягушка VPN» installed by a link: /android is the download page, /android/FrogVPN.apk the APK.
 
-The APK is not in git: the app's tools/release.sh uploads data/android/frogvpn.apk and data/android/latest.json
-(data/ is mounted into the container). latest.json also tells installed apps that a newer version is out.
+The build lives in git, in webapp/android/ (frogvpn.apk + latest.json): the app's tools/release.sh puts it there,
+and a push + git pull on the server is the whole deploy (webapp/ is mounted into the container, no rebuild).
+latest.json also tells installed apps that a newer version is out.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from aiohttp import web
 from app.config import ROOT
 
 logger = logging.getLogger("rm-shop.android")
-ANDROID_DIR = ROOT / "data" / "android"
+ANDROID_DIR = ROOT / "webapp" / "android"
 PAGE = ROOT / "webapp" / "android.html"
 APK_TYPE = "application/vnd.android.package-archive"
 _NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
