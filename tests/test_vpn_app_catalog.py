@@ -28,7 +28,15 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(validate_vpn_apps(saved)[0]["icon"], "/icons/rabbithole.png")
 
     def test_happ_stays_recommended_first(self):
-        self.assertEqual([a["id"] for a in validate_vpn_apps(DEFAULT_VPN_APPS)][:2], ["incy", "happ"])
+        self.assertEqual([a["id"] for a in validate_vpn_apps(DEFAULT_VPN_APPS)][:3], ["frogvpn", "incy", "happ"])
+
+    def test_own_app_is_android_only_from_this_site(self):
+        a = self.apps["frogvpn"]
+        self.assertEqual((a["platforms"], a["stores"], a["icon"]), (["android"], {"android": "/android/FrogVPN.apk"}, "/icons/frog.png"))
+        self.assertEqual(a["deep_link"], "frogvpn://add/{url}")
+        for bad in ("//evil.example/a.apk", "/\\evil.example", "javascript:x"):
+            with self.assertRaises(ValueError):
+                validate_vpn_apps([{**a, "stores": {"android": bad}}])
 
 
 if __name__ == "__main__":
@@ -48,15 +56,16 @@ class SavedList(unittest.TestCase):
         old = [{"id": "rabbithole", "name": "RabbitHole", "platforms": ["ios", "macos"]},
                {"id": "incy", "name": "Incy", "platforms": ["ios"]}]
         ids = self._ids({"vpn_apps": old})
-        self.assertEqual(ids[:2], ["rabbithole", "incy"])
-        self.assertEqual(set(ids), {"rabbithole", "incy", "happ", "karing", "v2rayng", "v2rayn"})
+        # Our own app goes in front of a list saved before it existed; the other missing ones go to the end.
+        self.assertEqual(ids[:3], ["frogvpn", "rabbithole", "incy"])
+        self.assertEqual(set(ids), {"frogvpn", "rabbithole", "incy", "happ", "karing", "v2rayng", "v2rayn"})
 
     def test_hidden_only_leaves_the_cabinet(self):
         saved = [{"id": "karing", "name": "Karing", "platforms": ["macos"], "hidden": True},
                  {"id": "own", "name": "Своё", "platforms": ["ios"]}]
         self.assertNotIn("karing", self._ids({"vpn_apps": saved}))
         self.assertIn("own", self._ids({"vpn_apps": saved}))
-        self.assertEqual(self._ids({"vpn_apps": saved}, admin=True)[:2], ["karing", "own"])
+        self.assertEqual(self._ids({"vpn_apps": saved}, admin=True)[:3], ["frogvpn", "karing", "own"])
 
 
 class KaringStoresOnce(unittest.IsolatedAsyncioTestCase):
@@ -81,6 +90,6 @@ class KaringStoresOnce(unittest.IsolatedAsyncioTestCase):
                 patch.object(shop_config.db, "migrate_legacy_promo_codes", AsyncMock()), \
                 patch("app.frog_test.stop", AsyncMock()):
             await shop_config.load_shop_overlay()
-            karing = vpn_apps.public_vpn_apps()[0]
+            karing = vpn_apps.public_vpn_apps()[1]
             self.assertEqual(karing["id"], "karing")
             self.assertEqual((karing["platforms"], karing["stores"]["macos"]), (["macos"], "https://apps.apple.com/app/id6472431552"))

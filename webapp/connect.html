@@ -123,7 +123,11 @@
   // Linux is not in the admin's platform list: these apps ship Linux builds on the same release pages as for Windows.
   var LINUX = { karing: "https://github.com/KaringX/karing/releases/latest", v2rayn: "https://github.com/2dust/v2rayN/releases" };
   var MOBILE = { ios: 1, android: 1 };
-  var PRIORITY = ["happ", "incy", "rabbithole", "karing"];
+  // Our own app first (Android only): offered to download before any other app.
+  var OWN = "frogvpn";
+  var PRIORITY = [OWN, "happ", "incy", "rabbithole", "karing"];
+  // Android packages of apps not in Google Play: Chrome then says «not installed» for sure, as for the store apps.
+  var PKG = { frogvpn: "com.frogvpn.app" };
 
   // ---------- the token sits after «#»: it never reaches a server log or a Referer ----------
   function readHash() {
@@ -164,7 +168,7 @@
       if (os !== "linux") return (a.platforms || []).indexOf(os) >= 0 ? a : null;
       return LINUX[a.id] ? Object.assign({}, a, { stores: { linux: LINUX[a.id] }, deep_link: a.id === "karing" ? a.deep_link : "" }) : null;
     }).filter(Boolean);
-    // The search order: the app found at this person's on this system before, then Happ, Incy, RabbitHole, Karing,
+    // The search order: the app found at this person's on this system before, then ours, then Happ, Incy, RabbitHole, Karing,
     // then the rest in the cabinet's order.
     var mine = (S.data.found || {})[os];
     var rank = function (a) { if (a.id === mine) return -1; var i = PRIORITY.indexOf(a.id); return i < 0 ? PRIORITY.length : i; };
@@ -188,13 +192,13 @@
   function rawStore(a) { return ((a && a.stores) || {})[S.os] || ""; }
   function storeLink(a) { return a && (a.unavailable || []).indexOf(S.os) >= 0 ? "" : rawStore(a); }
   function gettable(a) { return Boolean(storeLink(a) || ((a && a.direct) || {})[S.os]); }
-  function storeName(u) { return /apps\.apple\.com/.test(u) ? "App Store" : /play\.google\.com/.test(u) ? "Google Play" : /github\.com/.test(u) ? "GitHub" : "сайте"; }
+  function storeName(u) { if (u.charAt(0) === "/") return "APK"; return /apps\.apple\.com/.test(u) ? "App Store" : /play\.google\.com/.test(u) ? "Google Play" : /github\.com/.test(u) ? "GitHub" : "сайте"; }
   function deepLink(a) {
     var tpl = (a && a.deep_link) || "", key = S.data.key;
     if (!tpl || !key) return "";
     var url = tpl.split("{enc}").join(encodeURIComponent(key)).split("{url}").join(key);
     // Android Chrome: an intent with the package says «not installed» for sure — Chrome comes back to this page with «nf».
-    var pkg = (rawStore(a).match(/[?&]id=([\w.]+)/) || [])[1];
+    var pkg = (rawStore(a).match(/[?&]id=([\w.]+)/) || [])[1] || PKG[a.id];
     if (S.os === "android" && pkg && /Chrome\//.test(navigator.userAgent || "") && !demo) {
       var m = url.match(/^([a-z][a-z0-9+.-]*):\/\/(.*)$/i);
       if (m) {
@@ -252,7 +256,8 @@
       return m;
     }
     var name = esc(a.name), sl = storeLink(a), sn = storeName(sl);
-    var get = sl ? { t: "Скачать в " + esc(sn), act: "store", href: sl, app: a.id } : null;
+    var own = sl.charAt(0) === "/";
+    var get = sl ? { t: own ? "Скачать приложение" : "Скачать в " + esc(sn), act: "store", href: sl, app: a.id } : null;
     var apk = (a.direct || {})[S.os] ? { t: "Скачать APK напрямую", act: "store", href: a.direct[S.os], app: a.id, k: "lnk" } : null;
     if (S.phase === "found") {
       m.color = "green"; m.h = "Ключ в " + name;
@@ -270,10 +275,11 @@
       m.color = "slate"; m.h = "Установите " + name;
       // Gone from the store but a direct file is there: the file becomes the main button.
       if (!get && apk) { get = Object.assign({}, apk, { t: "Скачать " + name, k: "" }); apk = null; }
-      m.p = get && sl ? "Бесплатно в " + esc(sn) + ", это полминуты. Вернитесь сюда — ключ добавится сам."
+      m.p = get && sl && !own ? "Бесплатно в " + esc(sn) + ", это полминуты. Вернитесь сюда — ключ добавится сам."
         : "Скачайте файл и установите, это полминуты. Вернитесь сюда — ключ добавится сам.";
       if (get) m.acts.push(get);
       if (apk) m.acts.push(apk);
+      if (own) m.acts.push({ t: "Как установить", act: "store", href: "/android", app: a.id, k: "lnk" });
       m.pick = looks().filter(function (x) { return S.res[x.id] !== "no"; });
     } else {
       // other: a device picked by hand — its apps cannot be opened from here.
@@ -513,7 +519,8 @@
     var last = S.cur;
     if (S.cur) S.res[S.cur] = "no";
     S.cur = S.queue.shift() || "";
-    if (!S.cur && S.os === "android" && !demo && unchecked().length) {
+    // Ours is not on this phone: offer to download it first; the other apps are under it, a tap each.
+    if (!S.cur && S.os === "android" && !demo && unchecked().length && last !== OWN) {
       // Android: the next app is checked on a tap — one tap each, a missing one answers at once.
       S.phase = "next"; S.missed = last; S.tapped = ""; render(); return;
     }
@@ -709,6 +716,7 @@
 
   if (demo) {
     var DEMO_APPS = [
+      { id: "frogvpn", name: "Лягушка VPN", icon: "/icons/frog.png", deep_link: "frogvpn://add/{url}", platforms: ["android"], stores: { android: "/android/FrogVPN.apk" } },
       { id: "incy", name: "Incy", icon: "/icons/incy.png", deep_link: "incy://import/{url}", platforms: ["ios", "macos"], unavailable: ["ios", "macos"], stores: { ios: "https://apps.apple.com/app/id6756943388", macos: "https://apps.apple.com/app/id6756943388" } },
       { id: "happ", name: "Happ", icon: "/icons/happ.png", deep_link: "happ://add/{url}", platforms: ["ios", "macos", "android", "windows"], unavailable: ["ios", "macos", "android"],
         stores: { ios: "https://apps.apple.com/app/id6504287215", macos: "https://apps.apple.com/app/id6504287215", android: "https://play.google.com/store/apps/details?id=com.happproxy", windows: "https://github.com/Happ-proxy/happ-desktop/releases" },

@@ -8,9 +8,14 @@ from app.config import shop_overlay
 PLATFORMS = ("ios", "macos", "appletv", "android", "androidtv", "windows")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 KNOWN_ICONS = {"incy", "happ", "v2rayng", "v2rayn", "karing", "rabbithole"}
+# Our own Android app: installed from this site (app/android_dl.py), offered before every other app on Android.
+OWN_APP = "frogvpn"
+OWN_APK = "/android/FrogVPN.apk"
 
 
 def default_icon_for(app_id: str) -> str:
+    if app_id == OWN_APP:
+        return "/icons/frog.png"
     if app_id in KNOWN_ICONS:
         return f"/icons/{app_id}.png"
     return ""
@@ -38,6 +43,17 @@ HAPP_TV = "https://apps.apple.com/app/id6748297274"
 HAPP_APK = "https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk"
 
 DEFAULT_VPN_APPS: list[dict[str, Any]] = [
+    {
+        "id": OWN_APP,
+        "name": "Лягушка VPN",
+        "mark": "🐸",
+        "icon": "/icons/frog.png",
+        # The app's own one-tap import (frog-vpn-android data/SubLink.kt), the same shape as Happ's.
+        "deep_link": "frogvpn://add/{url}",
+        "platforms": ["android"],
+        # Not in a store: the APK from this site. A path, so it follows whatever domain the cabinet is on.
+        "stores": {"android": OWN_APK},
+    },
     {
         "id": "incy",
         "name": "Incy",
@@ -149,6 +165,9 @@ def _clean_url(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
+    # A path on this site (our own APK): no other site's address can hide in it.
+    if text.startswith("/") and not text.startswith("//") and "\\" not in text and len(text) <= 200:
+        return text
     if not (text.startswith("http://") or text.startswith("https://")):
         raise ValueError("Ссылка магазина должна начинаться с http(s)")
     if len(text) > 500:
@@ -248,7 +267,9 @@ def admin_vpn_apps() -> list[dict[str, Any]]:
     except ValueError:
         apps = [dict(x) for x in DEFAULT_VPN_APPS]
     have = {a["id"] for a in apps}
-    return apps + [dict(x) for x in DEFAULT_VPN_APPS if x["id"] not in have]
+    missing = [dict(x) for x in DEFAULT_VPN_APPS if x["id"] not in have]
+    # Our own app comes first even in a list saved before it existed; the other new ones go to the end.
+    return [x for x in missing if x["id"] == OWN_APP] + apps + [x for x in missing if x["id"] != OWN_APP]
 
 
 def public_vpn_apps() -> list[dict[str, Any]]:
