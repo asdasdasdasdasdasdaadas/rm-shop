@@ -921,7 +921,11 @@
     return `<div style="height:12px"></div>` + cd([[E("🔁") + TT("Пополнять так каждый месяц", `<span id="apTgS">${apTgSub()}</span>`) +
       `<span class="tg${pay.ap ? "" : " off"}" id="apTg"></span>`, 'data-act="apTg"']]);
   }
-  const amountLine = () => (amountOk(pay.amount) ? `≈ ${days(daysFor(pay.amount))} VPN` : `Укажите сумму от ${rub(me.topup_min || 1)}`);
+  const amountLine = () => {
+    if (!amountOk(pay.amount)) return `Укажите сумму от ${rub(me.topup_min || 1)}`;
+    const n = apWant() ? 0 : casesFor(pay.amount);
+    return `≈ ${days(daysFor(pay.amount))} VPN` + (n ? ` · ${n === 1 ? "кейс" : `${n} ${caseWord(n)}`} с лягушкой` : "");
+  };
   SCR.topup = {
     h() {
       // The first payment starts small: «от 50 ₽» in the bot should not open on 500 ₽.
@@ -2270,7 +2274,7 @@
     const rc = (RAR[(SK[id] || [0, 0, "u"])[2]] || RAR.u)[1];
     return `<span class="ico-alb ${cls || ""}" style="--rc:${rc}"><i></i><span class="alb-c">${icoSk(id)}</span></span>`;
   }
-  // ---------- Кейс с лягушкой : a case for each top-up from 300 ₽ and each month of the subscription ----------
+  // ---------- Кейс с лягушкой : a case for every 300 ₽ topped up (top-ups add up) and each month of the subscription ----------
   // One of 48 frog models drops, by rarity; the one picked lives on the home card.
   const RAR = { c: ["Обычная", "#9aa3ad", 55], u: ["Необычная", "#3fb950", 27], r: ["Редкая", "#4c8dff", 12], e: ["Эпическая", "#b36bff", 5], l: ["Легендарная", "#f5a524", 1] };
   const RAR_ORDER = ["l", "e", "r", "u", "c"];
@@ -2284,13 +2288,18 @@
   const SK = Object.fromEntries(SKINS.map((s) => [s[0], s]));
   const caseInfo = () => (me && me.cases) || { left: 0, owned: {}, skin: null };
   const caseWord = (n) => plural(n, "кейс", "кейса", "кейсов");
-  const caseNext = () => (caseInfo().topup_min ? `Кейсов нет — следующий за пополнение от ${rub(caseInfo().topup_min)}` : "Кейсов пока нет");
+  // rubles still to top up for the next case (top-ups add up), and how many cases a top-up of this amount gives
+  const caseToGo = () => { const c = caseInfo(), m = Number(c.topup_min) || 0; return m ? m - ((Number(c.topup_rub) || 0) % m) : 0; };
+  const casesFor = (amount) => { const c = caseInfo(), m = Number(c.topup_min) || 0; return me && me.cases && m ? Math.floor(((Number(c.topup_rub) || 0) + Number(amount || 0)) / m) : 0; };
+  const caseNext = () => (caseInfo().topup_min ? `Кейсов нет — пополните ещё на ${rub(caseToGo())}, и придёт следующий` : "Кейсов пока нет");
   function caseRules() {
     const c = caseInfo(), parts = [];
-    if (c.topup_min) parts.push(`Кейс даётся за каждое пополнение от ${rub(c.topup_min)}`);
+    if (c.topup_min) parts.push(`Кейс даётся за каждые ${rub(c.topup_min)} пополнений — суммы складываются${Number(c.topup_rub) ? `, до следующего осталось ${rub(caseToGo())}` : ""}`);
     if (c.per_month && me.plus) parts.push(`${parts.length ? "а с подпиской" : "С подпиской"} — ${c.per_month} ${caseWord(c.per_month)} каждый месяц`);
     let t = parts.join(", ");
-    if (c.dup_bonus) t += `${t ? ". " : ""}Повтор — +${rub(c.dup_bonus)} на баланс.`;
+    const by = c.dup_bonus_by;
+    if (by && by.c) t += `${t ? ". " : ""}Повтор — на баланс: от +${rub(by.c)} за обычную до +${rub(by.l)} за легендарную.`;
+    else if (c.dup_bonus) t += `${t ? ". " : ""}Повтор — +${rub(c.dup_bonus)} на баланс.`;
     return t || "Кейсы дарим за пополнения и в праздники.";
   }
   const owned = () => caseInfo().owned || {};
@@ -2324,7 +2333,8 @@
         `<div class="cs-win"><div class="cs-strip">${strip.map(cell).join("")}</div><i class="cs-mk"></i></div>` +
         `<div class="cs-res"></div>` +
         `<div class="acts cs-acts"><button type="button" class="pill${left ? "" : " dim"}" data-act="caseOpen"><span>${left ? "Открыть кейс" : "Пополнить и получить"}</span></button></div></section>` +
-        ST("Шансы") + cd(RAR_ORDER.map((k) => `${E(`<i class="cs-dot" style="background:${RAR[k][1]}"></i>`)}${TT(RAR[k][0], `${SKINS.filter((s) => s[2] === k).length} ${plural(SKINS.filter((s) => s[2] === k).length, "модель", "модели", "моделей")}`)}${V(`${RAR[k][2]}%`)}`)) +
+        ST("Шансы") + cd(RAR_ORDER.map((k) => { const n = SKINS.filter((s) => s[2] === k).length, b = c.dup_bonus_by && Number(c.dup_bonus_by[k]);
+          return `${E(`<i class="cs-dot" style="background:${RAR[k][1]}"></i>`)}${TT(RAR[k][0], `${n} ${plural(n, "модель", "модели", "моделей")}${b ? ` · повтор +${rub(b)}` : ""}`)}${V(`${RAR[k][2]}%`)}`; })) +
         `<div style="height:12px"></div>` + cd([[E(icoFrogs()) + TT("Мои лягушки", `${ownedCount()} из ${SKINS.length}`) + V(CV), 'data-go="frogs"']]) +
         NOTE(caseRules(), true);
     },
@@ -2445,10 +2455,14 @@
     call(() => tg.BackButton.show());
   }
   // after a payment: the case it brought
+  // after a payment: the cases waiting, or how much more to top up for the next one
   function caseGot(el) {
-    if (!(Number(caseInfo().left) > 0) || el.querySelector(".cs-paid")) return;
-    const h = el.querySelector(".hc");
-    if (h) h.insertAdjacentHTML("afterend", `<div class="cs-paid">${cd([[E(icoCase()) + TT(caseInfo().left > 1 ? `Вам ${caseInfo().left} кейса с лягушкой` : "Вам кейс с лягушкой", "внутри одна из 48 — бывают легендарные") + V("Открыть " + CV), 'data-go="case"']])}</div>`);
+    const h = el.querySelector(".hc"), left = Number(caseInfo().left) || 0;
+    if (!h || !me.cases || el.querySelector(".cs-paid")) return;
+    const row = left > 0
+      ? [E(icoCase()) + TT(left > 1 ? `Вам ${left} ${caseWord(left)} с лягушкой` : "Вам кейс с лягушкой", "внутри одна из 48 — бывают легендарные") + V("Открыть " + CV), 'data-go="case"']
+      : Number(caseInfo().topup_rub) > 0 ? [E(icoCase()) + TT(`До кейса с лягушкой — ${rub(caseToGo())}`, "пополнения складываются") + V(CV), 'data-go="case"'] : null;
+    if (row) h.insertAdjacentHTML("afterend", `<div class="cs-paid">${cd([row])}</div>`);
   }
 
   // ---------- promised payment ----------

@@ -41,28 +41,37 @@ class DrawTest(unittest.TestCase):
 
 class PaymentCasesTest(unittest.IsolatedAsyncioTestCase):
     async def run_for(self, key, amount, router_days=0, **kw):
-        grant = AsyncMock(return_value=1)
+        grant, topup = AsyncMock(return_value=1), AsyncMock(return_value=2)
         with patch.object(billing, "get_settings", return_value=cfg(**kw)), \
                 patch.object(frog_cases, "get_settings", return_value=cfg(**kw)), \
-                patch.object(frog_cases, "grant", grant):
+                patch.object(frog_cases, "grant", grant), patch.object(frog_cases, "grant_topup", topup):
             n = await billing.grant_payment_cases({"telegram_id": 7, "payment_key": key, "router_days": router_days}, amount)
-        return n, grant
+        return n, grant, topup
 
-    async def test_a_big_enough_top_up_gives_one_case_once_per_payment(self):
-        n, grant = await self.run_for("order:abc", 300)
-        self.assertEqual(n, 1)
-        grant.assert_awaited_once_with(7, 1, "topup", ref="order:abc")
-        self.assertEqual((await self.run_for("order:abc", 299))[0], 0)
-        self.assertEqual((await self.run_for("order:abc", 900, case_topup_min_rub=0))[0], 0)
+    async def test_a_top_up_adds_toward_cases(self):
+        n, grant, topup = await self.run_for("order:abc", 200)
+        self.assertEqual(n, 2)
+        topup.assert_awaited_once_with(7, 200, "order:abc")
+        grant.assert_not_awaited()
 
     async def test_a_subscription_month_gives_its_cases(self):
-        n, grant = await self.run_for("order:ap-tx1", 180)
+        n, grant, topup = await self.run_for("order:ap-tx1", 180)
         self.assertEqual(n, 3)
         grant.assert_awaited_once_with(7, 3, "subscription", ref="order:ap-tx1")
+        topup.assert_not_awaited()
+        self.assertEqual((await self.run_for("order:ap-tx2", 180, case_subscription_count=0))[0], 0)
 
     async def test_no_cases_for_a_router_or_while_off(self):
         self.assertEqual((await self.run_for("order:r", 900, router_days=30))[0], 0)
         self.assertEqual((await self.run_for("order:x", 900, cases_enabled=False))[0], 0)
+
+
+class DupBonusTest(unittest.TestCase):
+    def test_rarer_repeats_pay_more(self):
+        with patch.object(frog_cases, "get_settings", return_value=cfg()):
+            self.assertEqual([frog_cases.dup_bonus(k) for k in ("c", "u", "r", "e", "l")], [5, 10, 20, 50, 100])
+        with patch.object(frog_cases, "get_settings", return_value=cfg(case_dup_bonus_rub=0)):
+            self.assertEqual(frog_cases.dup_bonus("l"), 0)
 
 
 class SubscriptionPerksTest(unittest.IsolatedAsyncioTestCase):
@@ -99,29 +108,28 @@ class SubscriptionPerksTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((on["status"], on["price"], on["next_at"]), ("active", 240, "2026-12-01T00:00:00+00:00"))
 
 
-@unittest.skipUnless(os.environ.get("PGLITE_MODULE"), "Set PGLITE_MODULE to run PostgreSQL integration scenarios")
+DSN = os.environ.get("TEST_DATABASE_URL")
+
+
+@unittest.skipUnless(DSN, "TEST_DATABASE_URL is not set")
 class CasesDb(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from tests.test_funnel_integration import PgPool
-        self.proc = await asyncio.create_subprocess_exec(
-            os.environ.get("NODE_BIN", "node"), str(Path(__file__).parent / "support/pglite_bridge.mjs"),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-        self.pool = PgPool(self.proc)
-        await self.pool.query(db.SCHEMA_PATH.read_text(), script=True)
-        await self.pool.execute("INSERT INTO users (telegram_id, balance_rub) VALUES (7, 10)")
-        for p in (patch.object(db, "_pool_req", return_value=self.pool),
-                  patch.object(frog_cases, "get_settings", return_value=cfg())):
+        import asyncpg
+        self.pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
+        self.addAsyncCleanup(self.pool.close)
+        await self.pool.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        await self.pool.execute(db.SCHEMA_PATH.read_text(encoding="utf-8"))
+        await self.pool.execute("INSERT INTO users (telegram_id, balance_rub) VALUES (7, 10), (8, 0), (9, 0)")
+        self.settings = cfg(admin_id_set={9})
+        for p in (patch.object(db, "_pool", self.pool), patch.object(db, "get_settings", return_value=self.settings),
+                  patch.object(frog_cases, "get_settings", return_value=self.settings)):
             p.start()
             self.addCleanup(p.stop)
-
-    async def asyncTearDown(self):
-        self.proc.stdin.close()
-        await self.proc.wait()
 
     async def test_a_payment_gives_cases_once(self):
         self.assertEqual(await frog_cases.grant(7, 3, "subscription", ref="order:ap-1"), 3)
         self.assertEqual(await frog_cases.grant(7, 3, "subscription", ref="order:ap-1"), 3)
-        self.assertEqual(await frog_cases.grant(7, 1, "topup", ref="order:x"), 4)
+        self.assertEqual(await frog_cases.grant(7, 1, "admin"), 4)
         self.assertIsNone((await frog_cases.view(7))["gift"])
         with self.assertRaises(ValueError):
             await frog_cases.grant(7, 0, "admin")
@@ -150,11 +158,55 @@ class CasesDb(unittest.IsolatedAsyncioTestCase):
         with patch.object(frog_cases, "roll", return_value=0):
             await frog_cases.open_case(7)
             again = await frog_cases.open_case(7)
-        self.assertEqual((again["dup"], again["bonus"], again["left"]), (True, 5, 0))
+        self.assertEqual((again["dup"], again["bonus"], again["left"]), (True, 5, 0))   # a common repeat
         self.assertEqual(await self.pool.fetchval("SELECT balance_rub FROM users WHERE telegram_id=7"), 15)
         self.assertEqual((await frog_cases.view(7))["owned"], {"0": 2})
         with self.assertRaises(ValueError):
             await frog_cases.open_case(7)
+
+    async def test_a_rare_repeat_pays_more(self):
+        await frog_cases.grant(7, 2, "admin")
+        with patch.object(frog_cases, "roll", return_value=32):
+            await frog_cases.open_case(7)
+            again = await frog_cases.open_case(7)
+        self.assertEqual((again["rarity"], again["bonus"]), ("l", 100))
+        self.assertEqual(await self.pool.fetchval("SELECT balance_rub FROM users WHERE telegram_id=7"), 110)
+        self.assertEqual((await frog_cases.view(7))["dup_bonus_by"], {"l": 100, "e": 50, "r": 20, "u": 10, "c": 5})
+
+    async def test_top_ups_add_up_to_cases_once_per_payment(self):
+        self.assertEqual(await frog_cases.grant_topup(7, 100, "order:a"), 0)
+        self.assertEqual(await frog_cases.grant_topup(7, 100, "order:a"), 0)   # the same payment again
+        self.assertEqual(await frog_cases.grant_topup(7, 150, "order:b"), 0)
+        view = await frog_cases.view(7)
+        self.assertEqual((view["left"], view["topup_rub"]), (0, 250))
+        self.assertEqual(await frog_cases.grant_topup(7, 100, "order:c"), 1)   # 350: a case and 50 toward the next
+        self.assertEqual(await frog_cases.grant_topup(7, 600, "order:d"), 2)   # 650: two more, 50 left
+        view = await frog_cases.view(7)
+        self.assertEqual((view["left"], view["topup_rub"]), (3, 50))
+        self.assertIsNone(view["gift"])
+        notes = await self.pool.fetch("SELECT delta, note FROM frog_case_log WHERE kind='topup' ORDER BY id")
+        self.assertEqual([r["delta"] for r in notes], [0, 0, 1, 2])
+        self.assertEqual(notes[0]["note"], "Пополнение 100 ₽ · 100 из 300 ₽ к следующему")
+        self.assertEqual(await frog_cases.grant_topup(8, 90000, "order:big"), frog_cases.MAX_GIVE)
+        self.assertLess((await frog_cases.view(8))["topup_rub"], 300)
+        self.settings.case_topup_min_rub = 0
+        self.assertEqual(await frog_cases.grant_topup(7, 900, "order:e"), 0)   # off: nothing given, nothing kept
+        self.assertEqual((await frog_cases.view(7))["topup_rub"], 50)
+
+    async def test_the_dashboard_leaves_admins_out_and_counts_who_opened(self):
+        await frog_cases.grant(9, 50, "admin")                               # the admin's own tests
+        with patch.object(frog_cases, "roll", return_value=0):
+            await frog_cases.open_case(9)
+        await frog_cases.grant(7, 3, "subscription", ref="order:ap-1")
+        await frog_cases.grant_topup(8, 300, "order:p")
+        with patch.object(frog_cases, "roll", return_value=3):
+            await frog_cases.open_case(7)
+        await self.pool.execute("UPDATE frog_case_users SET updated_at = NOW() - INTERVAL '2 days' WHERE telegram_id=8")
+        stats = await db.admin_frog_cases()
+        self.assertEqual((stats["week"], stats["given_week"], stats["given"]), (1, 4, {"subscription": 3, "topup": 1}))
+        self.assertEqual((stats["waiting"], stats["waiting_people"], stats["waiting_day"]), (3, 2, 1))
+        self.assertEqual((stats["paid_got"], stats["paid_opened"]), (2, 1))
+        self.assertEqual([r["telegram_id"] for r in stats["recent"]], [7])
 
 
 if __name__ == "__main__":

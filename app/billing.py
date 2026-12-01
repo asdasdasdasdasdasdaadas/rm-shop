@@ -110,20 +110,18 @@ async def after_credit(receipt: dict, rw: RemnawaveClient, bot: Bot | None, *, a
 
 async def grant_payment_cases(receipt: dict, amount: int) -> int:
     """Кейсы с лягушкой for a payment, once per payment: a monthly subscription charge gives
-    case_subscription_count, any other top-up of at least case_topup_min_rub gives one."""
+    case_subscription_count; other top-ups add up, one case for every case_topup_min_rub."""
     from app import frog_cases
     settings = get_settings()
     if not frog_cases.enabled() or receipt.get("router_days"):
         return 0
     telegram_id, key = int(receipt["telegram_id"]), str(receipt["payment_key"])
-    if key.startswith("order:ap-"):
-        count, kind = int(settings.case_subscription_count or 0), "subscription"
-    else:
-        least = int(settings.case_topup_min_rub or 0)
-        count, kind = (1 if least and int(amount) >= least else 0), "topup"
+    if not key.startswith("order:ap-"):
+        return await frog_cases.grant_topup(telegram_id, int(amount), key)
+    count = int(settings.case_subscription_count or 0)
     if count <= 0:
         return 0
-    await frog_cases.grant(telegram_id, min(count, frog_cases.MAX_GIVE), kind, ref=key)
+    await frog_cases.grant(telegram_id, min(count, frog_cases.MAX_GIVE), "subscription", ref=key)
     return count
 
 

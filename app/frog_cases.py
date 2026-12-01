@@ -1,10 +1,11 @@
 """Кейсы с лягушкой: a case drops one of 48 frog models, by rarity; the one picked lives on the home card.
 
 Where cases come from:
-  topup        — a real-money top-up of at least case_topup_min_rub gives one (0 turns it off);
+  topup        — real-money top-ups add up: every case_topup_min_rub of them gives one (0 turns it off);
   subscription — each successful monthly autopay charge gives case_subscription_count;
   admin        — given by hand in the admin, with an optional message in the bot.
-Opening one draws the frog on the server. A frog the person already has gives case_dup_bonus_rub to the balance instead.
+Opening one draws the frog on the server. A frog the person already has gives money to the balance instead:
+case_dup_bonus_rub for a common one, more the rarer it is (DUP_MULT).
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ logger = logging.getLogger("rm-shop.frog-cases")
 # rarity: (label, chance in %)
 RARITY = {"l": ("Легендарная", 1), "e": ("Эпическая", 5), "r": ("Редкая", 12), "u": ("Необычная", 27), "c": ("Обычная", 55)}
 RARITY_ORDER = ("l", "e", "r", "u", "c")
+# a repeat pays case_dup_bonus_rub times this: 5 ₽ → 5 / 10 / 20 / 50 / 100
+DUP_MULT = {"c": 1, "u": 2, "r": 4, "e": 10, "l": 20}
 # model number (webapp/icons/frog/pNN.json) -> (name, rarity)
 SKINS: dict[int, tuple[str, str]] = {
     32: ("Королевская", "l"), 35: ("Громовая", "l"), 39: ("Лотосовая", "l"), 44: ("Снежная", "l"),
@@ -60,6 +63,11 @@ def roll(rng=_rng) -> int:
     return pool[rng.randrange(len(pool))]
 
 
+def dup_bonus(rarity: str) -> int:
+    """Rubles to the balance for a repeat of this rarity."""
+    return max(0, int(get_settings().case_dup_bonus_rub or 0)) * DUP_MULT.get(rarity, 1)
+
+
 def _iso(value) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
 
@@ -69,11 +77,11 @@ def enabled() -> bool:
 
 
 async def view(telegram_id: int) -> dict | None:
-    """What the cabinet shows: {left, owned: {model: count}, skin, gift}; None while cases are off."""
+    """What the cabinet shows: {left, owned: {model: count}, skin, gift, topup_rub toward the next case}; None while cases are off."""
     if not enabled():
         return None
     pool = db._pool_req()
-    row = await pool.fetchrow("SELECT cases_left, skin, gift_count, gift_note, gift_at FROM frog_case_users WHERE telegram_id=$1",
+    row = await pool.fetchrow("SELECT cases_left, skin, gift_count, gift_note, gift_at, topup_rub FROM frog_case_users WHERE telegram_id=$1",
                               int(telegram_id))
     owned = await pool.fetch("SELECT skin, count FROM frog_case_skins WHERE telegram_id=$1", int(telegram_id))
     s = get_settings()
@@ -86,8 +94,10 @@ async def view(telegram_id: int) -> dict | None:
         "skin": int(row["skin"]) if row and row["skin"] is not None else None,
         "gift": gift,
         "topup_min": int(s.case_topup_min_rub or 0),
+        "topup_rub": int(row["topup_rub"]) if row else 0,
         "per_month": int(s.case_subscription_count or 0),
         "dup_bonus": int(s.case_dup_bonus_rub or 0),
+        "dup_bonus_by": {k: dup_bonus(k) for k in RARITY_ORDER},
     }
 
 
@@ -135,11 +145,37 @@ async def grant(telegram_id: int, count: int, kind: str, *, note: str = "", noti
     return int(left)
 
 
+async def grant_topup(telegram_id: int, amount: int, ref: str) -> int:
+    """A real-money top-up adds to the rubles toward the next case; each case_topup_min_rub of them gives one.
+
+    Once per payment (ref); returns how many cases this top-up gave."""
+    least, amount = int(get_settings().case_topup_min_rub or 0), int(amount)
+    if least <= 0 or amount <= 0 or not ref:
+        return 0
+    async with db._pool_req().acquire() as conn:
+        async with conn.transaction():
+            log_id = await conn.fetchval(
+                "INSERT INTO frog_case_log (telegram_id, kind, delta, ref) VALUES ($1,'topup',0,$2) "
+                "ON CONFLICT (kind, ref) WHERE ref <> '' DO NOTHING RETURNING id", int(telegram_id), ref)
+            if not log_id:
+                return 0
+            total = int(await conn.fetchval(
+                """INSERT INTO frog_case_users (telegram_id, topup_rub) VALUES ($1, $2)
+                   ON CONFLICT (telegram_id) DO UPDATE SET topup_rub = frog_case_users.topup_rub + $2, updated_at = NOW()
+                   RETURNING topup_rub""", int(telegram_id), amount))
+            count = min(total // least, MAX_GIVE)
+            rest = min(total - count * least, least - 1)
+            await conn.execute("UPDATE frog_case_users SET topup_rub=$2, cases_left = cases_left + $3 WHERE telegram_id=$1",
+                               int(telegram_id), rest, count)
+            note = f"Пополнение {amount} ₽" + (f" · {rest} из {least} ₽ к следующему" if rest else "")
+            await conn.execute("UPDATE frog_case_log SET delta=$2, note=$3 WHERE id=$1", log_id, count, note)
+    return count
+
+
 async def open_case(telegram_id: int) -> dict:
     """Spends one case and draws a frog: {skin, name, rarity, dup, bonus, left}."""
     if not enabled():
         raise ValueError("Кейсы сейчас выключены")
-    bonus_rub = int(get_settings().case_dup_bonus_rub or 0)
     model = roll()
     async with db._pool_req().acquire() as conn:
         async with conn.transaction():
@@ -153,7 +189,7 @@ async def open_case(telegram_id: int) -> dict:
                    ON CONFLICT (telegram_id, skin) DO UPDATE SET count = frog_case_skins.count + 1
                    RETURNING count""", int(telegram_id), model)
             dup = int(count) > 1
-            bonus = bonus_rub if dup else 0
+            bonus = dup_bonus(SKINS[model][1]) if dup else 0
             await conn.execute("INSERT INTO frog_case_log (telegram_id, kind, delta, skin, note) VALUES ($1,'open',-1,$2,$3)",
                                int(telegram_id), model, f"+{bonus} ₽ за повтор" if bonus else "")
     if bonus:

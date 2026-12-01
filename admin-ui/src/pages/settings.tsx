@@ -326,9 +326,9 @@ const groups: Group[] = [
         type: "switch",
         hint: "Рулетка в кабинете: в кейсе одна из 48 лягушек разной редкости, выбранная живёт на главной. Кейсы можно выдавать вручную в карточке клиента.",
       },
-      { key: "case_topup_min_rub", label: "Кейс за пополнение от", unit: "₽", type: "number", min: 0, parent: "cases_enabled", hint: "0 — за пополнения кейсы не даём." },
+      { key: "case_topup_min_rub", label: "Кейс за каждые", unit: "₽ пополнений", type: "number", min: 0, parent: "cases_enabled", hint: "Пополнения складываются: при 300 ₽ три пополнения по 100 ₽ — тоже кейс. 0 — за пополнения кейсы не даём." },
       { key: "case_subscription_count", label: "Кейсов за месяц подписки", type: "number", min: 0, max: 20, parent: "cases_enabled" },
-      { key: "case_dup_bonus_rub", label: "Повторная лягушка", unit: "₽ на баланс", type: "number", min: 0, max: 1000, parent: "cases_enabled" },
+      { key: "case_dup_bonus_rub", label: "Повтор обычной лягушки", unit: "₽ на баланс", type: "number", min: 0, max: 1000, parent: "cases_enabled", hint: "Редкие дают больше: необычная ×2, редкая ×4, эпическая ×10, легендарная ×20." },
     ],
   },
   {

@@ -6510,24 +6510,36 @@ async def admin_referrals(top: int = 5) -> dict:
 
 
 async def admin_frog_cases(recent: int = 6) -> dict:
-    """Кейсы с лягушкой: opened today / 7 / 30 days, given over 7 days by source, still unopened, the latest openings."""
+    """Кейсы с лягушкой: opened today / 7 / 30 days, given over 7 days by source, still unopened, the latest openings,
+    and of the people who got cases for a payment in 30 days how many opened one. Admins (ADMIN_IDS) are left out."""
     pool = _pool_req()
+    admins = sorted(get_settings().admin_id_set)
     row = await pool.fetchrow(
         f"""SELECT COUNT(*) FILTER (WHERE kind='open' AND created_at >= ({_MSK_DAY})::timestamp AT TIME ZONE 'Europe/Moscow')::int AS today,
                    COUNT(*) FILTER (WHERE kind='open' AND created_at > NOW() - INTERVAL '7 days')::int AS week,
                    COUNT(*) FILTER (WHERE kind='open' AND created_at > NOW() - INTERVAL '30 days')::int AS month,
                    COUNT(DISTINCT telegram_id) FILTER (WHERE kind='open' AND created_at > NOW() - INTERVAL '7 days')::int AS people_week,
                    COALESCE(SUM(delta) FILTER (WHERE kind<>'open' AND delta > 0 AND created_at > NOW() - INTERVAL '7 days'), 0)::int AS given_week
-            FROM frog_case_log""")
+            FROM frog_case_log WHERE telegram_id <> ALL($1::bigint[])""", admins)
     given = await pool.fetch(
         "SELECT kind, SUM(delta)::int AS n FROM frog_case_log WHERE kind<>'open' AND delta > 0 "
-        "AND created_at > NOW() - INTERVAL '7 days' GROUP BY kind")
+        "AND created_at > NOW() - INTERVAL '7 days' AND telegram_id <> ALL($1::bigint[]) GROUP BY kind", admins)
     waiting = await pool.fetchrow(
-        "SELECT COALESCE(SUM(cases_left), 0)::int AS cases, COUNT(*) FILTER (WHERE cases_left > 0)::int AS people FROM frog_case_users")
+        """SELECT COALESCE(SUM(cases_left), 0)::int AS cases, COUNT(*) FILTER (WHERE cases_left > 0)::int AS people,
+                  COUNT(*) FILTER (WHERE cases_left > 0 AND updated_at < NOW() - INTERVAL '1 day')::int AS people_day
+           FROM frog_case_users WHERE telegram_id <> ALL($1::bigint[])""", admins)
+    paid = await pool.fetchrow(
+        """WITH got AS (SELECT telegram_id, MIN(created_at) AS at FROM frog_case_log
+                        WHERE kind IN ('topup', 'subscription') AND delta > 0 AND created_at > NOW() - INTERVAL '30 days'
+                          AND telegram_id <> ALL($1::bigint[]) GROUP BY telegram_id)
+           SELECT COUNT(*)::int AS got,
+                  COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM frog_case_log o WHERE o.telegram_id = got.telegram_id
+                                                 AND o.kind = 'open' AND o.created_at >= got.at))::int AS opened
+           FROM got""", admins)
     opens = await pool.fetch(
         """SELECT l.telegram_id, l.skin, l.created_at, COALESCE(u.username, '') AS username, COALESCE(u.first_name, '') AS first_name
            FROM frog_case_log l LEFT JOIN users u ON u.telegram_id = l.telegram_id
-           WHERE l.kind='open' ORDER BY l.id DESC LIMIT $1""", max(1, int(recent)))
+           WHERE l.kind='open' AND l.telegram_id <> ALL($2::bigint[]) ORDER BY l.id DESC LIMIT $1""", max(1, int(recent)), admins)
     from app.frog_cases import RARITY, SKINS
     items = []
     for o in opens:
@@ -6537,7 +6549,8 @@ async def admin_frog_cases(recent: int = 6) -> dict:
                       "at": o["created_at"].isoformat()})
     return {**{k: int(row[k]) for k in ("today", "week", "month", "people_week", "given_week")},
             "given": {g["kind"]: int(g["n"]) for g in given},
-            "waiting": int(waiting["cases"]), "waiting_people": int(waiting["people"]), "recent": items}
+            "waiting": int(waiting["cases"]), "waiting_people": int(waiting["people"]), "waiting_day": int(waiting["people_day"]),
+            "paid_got": int(paid["got"]), "paid_opened": int(paid["opened"]), "recent": items}
 
 
 async def admin_sleepers() -> dict:

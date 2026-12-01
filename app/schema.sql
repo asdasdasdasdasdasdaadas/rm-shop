@@ -1308,6 +1308,8 @@ CREATE TABLE IF NOT EXISTS frog_case_log (
     note TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- rubles topped up toward the next case: top-ups add up, every case_topup_min_rub of them gives a case
+ALTER TABLE frog_case_users ADD COLUMN IF NOT EXISTS topup_rub INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS frog_case_log_user ON frog_case_log (telegram_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS frog_case_log_ref ON frog_case_log (kind, ref) WHERE ref <> '';
 

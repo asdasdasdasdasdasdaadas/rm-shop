@@ -103,8 +103,9 @@ class Settings(BaseSettings):
     # The living frog on the cabinet's home card (webapp/frog.js) is the default; only its A/B test (app/frog_test.py) holds it back.
     # Who always sees it and stays out of that test: Telegram IDs and @usernames.
     frog_user_ids: str = ""
-    # Кейсы с лягушкой (app/frog_cases.py): one for a real top-up from case_topup_min_rub (0 — none),
-    # case_subscription_count for each monthly autopay charge, case_dup_bonus_rub to the balance for a frog already owned.
+    # Кейсы с лягушкой (app/frog_cases.py): real top-ups add up, one for every case_topup_min_rub (0 — none),
+    # case_subscription_count for each monthly autopay charge; a frog already owned pays case_dup_bonus_rub
+    # to the balance for a common one and more for rarer ones (frog_cases.DUP_MULT).
     cases_enabled: bool = True
     case_topup_min_rub: int = 300
     case_subscription_count: int = 3

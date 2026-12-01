@@ -425,11 +425,12 @@ function ReferralsWidget({ refs }: { refs: Data }) {
 
 const RARITY_TONE: Record<string, string> = { l: "#ff9500", e: "#af52de", r: "#3e88f7", u: "#2fb46a", c: "var(--muted-foreground)" };
 
-/** Кейсы с лягушкой: opened today / week / month, given and still waiting, the latest openings. */
+/** Кейсы с лягушкой: opened today / week / month, given and still waiting, who of those paid opened, the latest openings (admins left out). */
 function FrogCasesWidget({ cases }: { cases: Data }) {
   const navigate = useNavigate();
   const recent: Data[] = cases?.recent || [];
   const given: Data = cases?.given || {};
+  const paidGot = Number(cases?.paid_got || 0), paidOpened = Number(cases?.paid_opened || 0), stale = Number(cases?.waiting_day || 0);
   const src = [["topup", "за пополнения"], ["subscription", "за подписку"], ["admin", "вручную"]]
     .filter(([k]) => Number(given[k] || 0) > 0).map(([k, l]) => `${given[k]} ${l}`);
   return (
@@ -440,8 +441,13 @@ function FrogCasesWidget({ cases }: { cases: Data }) {
         <div><b><CountUp value={Number(cases?.month || 0)} /></b><small>за 30<br />дней</small></div>
       </div>
       <p className="adm-sub">
-        Выдано за неделю {Number(cases?.given_week || 0).toLocaleString("ru-RU")}{src.length ? ` (${src.join(", ")})` : ""} · ждут открытия {Number(cases?.waiting || 0).toLocaleString("ru-RU")} у {Number(cases?.waiting_people || 0).toLocaleString("ru-RU")} чел.
+        Выдано за неделю {Number(cases?.given_week || 0).toLocaleString("ru-RU")}{src.length ? ` (${src.join(", ")})` : ""} · ждут открытия {Number(cases?.waiting || 0).toLocaleString("ru-RU")} у {Number(cases?.waiting_people || 0).toLocaleString("ru-RU")} чел.{stale ? `, дольше суток — у ${stale.toLocaleString("ru-RU")}` : ""}
       </p>
+      {paidGot > 0 && (
+        <p className="adm-sub">
+          За оплату за 30 дней получили {paidGot.toLocaleString("ru-RU")} чел., открыли {paidOpened.toLocaleString("ru-RU")} ({Math.round((paidOpened / paidGot) * 100)}%)
+        </p>
+      )}
       {recent.length ? (
         <ul className="adm-people adm-feed mt-2">
           {recent.map((o, i) => (
