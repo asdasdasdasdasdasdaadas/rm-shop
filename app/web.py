@@ -675,6 +675,7 @@ async def api_me(request: web.Request) -> web.Response:
                              entry="app", payload=getattr(parsed, "start_param", None) or "")
     await db.accept_legal_after_notice(telegram_id)
     _hide_legal_later(bot, telegram_id)
+    _note_web_ip(request, telegram_id)
     # Telegram and CISPay calls that do not depend on each other run alongside the panel and database work.
     side = asyncio.gather(_avatar_url(bot, telegram_id), _autopay_view(telegram_id, request.app.get("rp")))
     try:
@@ -685,6 +686,27 @@ async def api_me(request: web.Request) -> web.Response:
 
 
 _legal_inflight: set[int] = set()
+
+
+def _proxied_ip(request: web.Request) -> str:
+    """The caller's address: behind our own proxy, the X-Forwarded-For hop that proxy added (the last one)."""
+    import ipaddress
+    remote = request.remote or ""
+    try:
+        addr = ipaddress.ip_address(remote)
+        local = addr.is_private or addr.is_loopback
+    except ValueError:
+        local = False
+    hops = [h.strip() for h in (request.headers.get("X-Forwarded-For") or "").split(",") if h.strip()]
+    return hops[-1] if local and hops else remote
+
+
+def _note_web_ip(request: web.Request, telegram_id: int) -> None:
+    """Where the person opens the cabinet from: the node agents watch that address for failed handshakes."""
+    from app import node_logs
+    ip = _proxied_ip(request)
+    if node_logs.usable_ip(ip):
+        asyncio.get_running_loop().create_task(node_logs.note_web_ip(telegram_id, ip))
 
 
 def _hide_legal_later(bot: Bot, telegram_id: int) -> None:
@@ -1911,17 +1933,22 @@ async def api_case_gift_seen(request: web.Request) -> web.Response:
 
 
 async def node_logs_watch(request: web.Request) -> web.Response:
-    """deploy/node-logs/ship.py: which xray users this node should send lines for."""
+    """The node agent's minute call: whom to watch (xray user names and their owners' IPs), and the agent's
+    current version; the query says which node calls and what it can read there."""
     from app import node_logs
-    if not node_logs.token_ok(request.headers.get("Authorization")):
+    if not await node_logs.token_ok(request.headers.get("Authorization")):
         return web.Response(status=403, text="forbidden")
-    return web.json_response({"ok": True, "emails": await node_logs.watch_list(request.app.get("rw"))})
+    rw = request.app.get("rw")
+    if request.query.get("node"):
+        await node_logs.note_agent(request.query["node"], request.query)
+    return web.json_response({"ok": True, "emails": await node_logs.watch_list(rw),
+                              "ips": await node_logs.watch_ips(rw), "version": node_logs.agent_version()})
 
 
 async def node_logs_ingest(request: web.Request) -> web.Response:
-    """deploy/node-logs/ship.py: {node, lines: [{f: "a"|"e", line}]} — xray lines of watched users."""
+    """The node agent: {node, lines: [{f: "a"|"e", line}], traffic: {user: [up, down]}} for watched users."""
     from app import node_logs
-    if not node_logs.token_ok(request.headers.get("Authorization")):
+    if not await node_logs.token_ok(request.headers.get("Authorization")):
         return web.Response(status=403, text="forbidden")
     try:
         body = await request.json()
@@ -1929,8 +1956,33 @@ async def node_logs_ingest(request: web.Request) -> web.Response:
         return web.Response(status=400, text="invalid json")
     if not isinstance(body, dict) or not isinstance(body.get("lines"), list):
         return web.Response(status=400, text="lines expected")
-    stored = await node_logs.ingest(str(body.get("node") or ""), body["lines"])
+    traffic = body.get("traffic") if isinstance(body.get("traffic"), dict) else None
+    stored = await node_logs.ingest(str(body.get("node") or ""), body["lines"], traffic=traffic)
     return web.json_response({"ok": True, "stored": stored})
+
+
+async def _node_agent_key_ok(request: web.Request) -> bool:
+    from app import node_logs
+    return await node_logs.token_ok(request.query.get("key"))
+
+
+async def node_agent_install(request: web.Request) -> web.Response:
+    """`curl -fsSL '<bot>/node-agent/install.sh?key=…' | sudo bash` — the command from the admin."""
+    from app import node_logs
+    if not await _node_agent_key_ok(request):
+        return web.Response(status=403, text="echo 'Неверный ключ: скопируйте команду из админки заново'; exit 1\n")
+    url = node_logs.bot_url() or f"{request.scheme}://{request.host}"
+    text = node_logs.install_script(url, str(request.query["key"]))
+    return web.Response(text=text, content_type="text/x-shellscript", headers={"Cache-Control": "no-store"})
+
+
+async def node_agent_source(request: web.Request) -> web.Response:
+    from app import node_logs
+    if not await _node_agent_key_ok(request):
+        return web.Response(status=403, text="forbidden")
+    url = node_logs.bot_url() or f"{request.scheme}://{request.host}"
+    return web.Response(text=node_logs.agent_source(url, str(request.query["key"])), content_type="text/x-python",
+                        headers={"Cache-Control": "no-store"})
 
 
 async def cispay_webhook(request: web.Request) -> web.Response:
@@ -2029,6 +2081,8 @@ def build_web_app() -> web.Application:
     app.router.add_post("/webhooks/cispay", cispay_webhook)
     app.router.add_get("/webhooks/node-logs/watch", node_logs_watch)
     app.router.add_post("/webhooks/node-logs", node_logs_ingest)
+    app.router.add_get("/node-agent/install.sh", node_agent_install)
+    app.router.add_get("/node-agent/agent.py", node_agent_source)
     # The CISPay shop may still point at the address of the old cashier (RollyPay): the same handler, same signature check.
     app.router.add_post("/webhooks/rollypay", cispay_webhook)
     if settings.webapp_enabled:

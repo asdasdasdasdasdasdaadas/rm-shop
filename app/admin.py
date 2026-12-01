@@ -1809,9 +1809,8 @@ async def api_user_node_logs(request: web.Request) -> web.Response:
                 item["isp"] = ", ".join(ip_isp.text(x) for x in await ip_isp.device_providers(item["id"]))
 
         await asyncio.gather(*(one(x) for x in view["devices"]))
-    from urllib.parse import urlsplit
-    public = urlsplit(str(get_settings().webapp_public_url or ""))
-    view["bot_url"] = f"{public.scheme}://{public.netloc}" if public.netloc else ""
+    view["install_command"] = await node_logs.install_command()
+    view["agents"] = await node_logs.agents()
     return web.json_response({"ok": True, **view})
 
 

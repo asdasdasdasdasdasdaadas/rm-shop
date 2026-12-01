@@ -110,7 +110,7 @@ async def _node_logs(device_id: int) -> dict | None:
     """What the nodes' xray logs say about this device (app/node_logs.py); None while logs are not shipped."""
     try:
         from app import node_logs
-        if not node_logs.shipping():
+        if not await node_logs.shipping():
             return None
         await node_logs.watch_device(device_id, 24)   # keep collecting while it is being sorted out
         return {**await node_logs.device_summary(device_id), "source": "nodes"}

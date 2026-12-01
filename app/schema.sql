@@ -1372,6 +1372,36 @@ CREATE TABLE IF NOT EXISTS node_log_watch (
     device_id BIGINT PRIMARY KEY,
     until_at TIMESTAMPTZ NOT NULL
 );
+-- IPs a person was seen from outside the VPN: the cabinet (source 'web') and the panel's subscription requests
+-- ('sub', made by the VPN app itself). The node agent sends error lines from these IPs, so a handshake that fails
+-- before any accepted line still reaches the person.
+CREATE TABLE IF NOT EXISTS node_watch_ips (
+    telegram_id BIGINT NOT NULL,
+    ip TEXT NOT NULL,
+    device_id BIGINT,
+    source TEXT NOT NULL DEFAULT 'web',
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (telegram_id, ip)
+);
+CREATE INDEX IF NOT EXISTS node_watch_ips_ip ON node_watch_ips (ip, seen_at DESC);
+-- Bytes through the node per watched device and minute, from xray's own counters: up — from the device, down — to it.
+CREATE TABLE IF NOT EXISTS node_traffic (
+    device_id BIGINT NOT NULL,
+    telegram_id BIGINT NOT NULL,
+    node TEXT NOT NULL,
+    minute TIMESTAMPTZ NOT NULL,
+    up BIGINT NOT NULL DEFAULT 0,
+    down BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (device_id, node, minute)
+);
+CREATE INDEX IF NOT EXISTS node_traffic_minute ON node_traffic (minute);
+-- The node agents (deploy/node-agent/agent.py): last call and what they can read on their node.
+CREATE TABLE IF NOT EXISTS node_agents (
+    node TEXT PRIMARY KEY,
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    version TEXT NOT NULL DEFAULT '',
+    info JSONB NOT NULL DEFAULT '{}'::jsonb
+);
 
 -- People turned away by app/region_filter.py (Iran): never written to users, so no statistics see them.
 CREATE TABLE IF NOT EXISTS region_rejects (

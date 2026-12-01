@@ -1582,7 +1582,7 @@ function NodeLogs({ u }: { u: Data }) {
           <small className="adm-uc-hint block">
             {d.enabled
               ? "по панели и по логам xray с нод за 24 часа; новые устройства и «без трафика» собираются сами"
-              : "по данным панели; логи нод выключены — как включить, ниже"}
+              : "по данным панели; агент на нодах не установлен — команда ниже"}
           </small>
         </span>
         <button type="button" className="adm-uc-save" onClick={() => res.reload()}>Обновить</button>
@@ -1631,7 +1631,7 @@ function NodeLogs({ u }: { u: Data }) {
           )}
         </div>
       )}
-      <NodeLogsHelp enabled={!!d.enabled} botUrl={d.bot_url || ""} />
+      <NodeLogsHelp command={d.install_command || ""} agents={d.agents || []} />
     </section>
   );
 }
@@ -1653,66 +1653,46 @@ function Code({ children }: { children: string }) {
   );
 }
 
-function NodeLogsHelp({ enabled, botUrl }: { enabled: boolean; botUrl: string }) {
-  const url = botUrl || "https://адрес-бота";
+function NodeLogsHelp({ command, agents }: { command: string; agents: Data[] }) {
+  const broken = agents.some((a) => (a.problems || []).length);
   return (
-    <details className="adm-nl-help" open={false}>
-      <summary>{enabled ? "Как поставить сборщик логов на новую ноду" : "Как включить логи нод"}</summary>
+    <details className="adm-nl-help" open={!agents.length || broken}>
+      <summary>
+        Агент на нодах{" "}
+        <small className="adm-uc-hint">
+          {agents.length ? `${agents.filter((a) => a.alive).length} из ${agents.length} на связи` : "не установлен"}
+        </small>
+      </summary>
       <p>
-        Панель показывает, открывали ли подписку, был ли человек на связи и жива ли нода. Логи нод говорят
-        больше: доходит ли соединение, принимает ли нода ключ, проходит ли рукопожатие. Сборщик на ноде
-        пересылает строки только по тем устройствам, за которыми бот просит следить: новые за 72 часа,
-        «без трафика» и отмеченные «Следить 24 ч».
+        Агент на ноде читает логи Xray и счётчики трафика по людям, за которыми бот следит: новые устройства,
+        «без трафика» и «Следить 24 ч». Он показывает, доходит ли соединение, принимает ли нода ключ, проходит ли
+        рукопожатие и возвращаются ли ответы. Выполните команду на каждой ноде под root, больше ничего не нужно.
       </p>
-      <ol>
-        <li>
-          <b>Бот.</b> В <code>.env</code> задайте секрет и перезапустите бота (<code>./scripts/up.sh</code>).
-          {enabled ? " Уже сделано." : ""}
-          <Code>{"NODE_LOGS_TOKEN=длинная-случайная-строка"}</Code>
-        </li>
-        <li>
-          <b>Логи Xray.</b> Панель Remnawave → Config Profiles → профиль нод, блок <code>log</code>:
-          <Code>{`"log": {
-  "loglevel": "warning",
-  "access": "/var/log/remnanode/access.log",
-  "error": "/var/log/remnanode/error.log"
-}`}</Code>
-        </li>
-        <li>
-          <b>Папка логов на ноде.</b> В <code>docker-compose.yml</code> ноды, у сервиса <code>remnanode</code>, затем
-          перезапустите ноду:
-          <Code>{`    volumes:
-      - /var/log/remnanode:/var/log/remnanode`}</Code>
-        </li>
-        <li>
-          <b>Размер логов.</b> Файл <code>/etc/logrotate.d/remnanode</code>, чтобы логи не заняли диск:
-          <Code>{`/var/log/remnanode/*.log {
-    size 50M
-    rotate 3
-    missingok
-    notifempty
-    copytruncate
-}`}</Code>
-        </li>
-        <li>
-          <b>Сборщик.</b> Скопируйте <code>deploy/node-logs/ship.py</code> из репозитория в
-          <code> /opt/node-logs/ship.py</code> на ноде и запустите. <code>NODE_NAME</code> — как подписать ноду:
-          <Code>{`docker run -d --name node-logs --restart unless-stopped \
-  -v /var/log/remnanode:/var/log/remnanode:ro \
-  -v /opt/node-logs/ship.py:/ship.py:ro \
-  -e BOT_URL=${url} \
-  -e NODE_LOGS_TOKEN=тот-же-секрет \
-  -e NODE_NAME=Германия-1 \
-  python:3.12-alpine python -u /ship.py`}</Code>
-        </li>
-        <li>
-          <b>Проверка.</b> <code>docker logs node-logs</code> пустой — всё хорошо, ошибки отправки печатаются туда.
-          Через пару минут у новых устройств здесь появятся строки.
-        </li>
-      </ol>
+      {command ? (
+        <Code>{command}</Code>
+      ) : (
+        <p className="adm-uc-hint">Укажите публичный адрес бота (WEBAPP_PUBLIC_URL): по нему нода скачивает агента.</p>
+      )}
       <p className="adm-uc-hint">
-        Если выводов мало, поставьте <code>"loglevel": "info"</code>: строк станет больше, деталей тоже.
+        Имя ноды в списке — имя сервера. Своё имя: <code>… | sudo NODE_NAME=Германия-1 bash</code>. Логи агента:{" "}
+        <code>journalctl -u rm-node-agent -f</code>.
       </p>
+      {!!agents.length && (
+        <div className="mt-2">
+          {agents.map((a) => (
+            <div key={a.node} className="adm-nl-dev">
+              <b>{a.alive && !(a.problems || []).length ? "✅" : "⚠️"} {a.node}</b>
+              <small className="adm-uc-hint">
+                {" "}· был на связи {new Date(a.seen_at).toLocaleString("ru-RU")}
+                {a.outdated ? " · обновится сам" : ""}
+              </small>
+              {(a.problems || []).map((p: string) => (
+                <small key={p} className="adm-uc-hint block">{p}</small>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </details>
   );
 }

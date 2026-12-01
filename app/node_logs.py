@@ -1,18 +1,27 @@
-"""Xray logs from the VPN nodes, for the devices we watch: why someone connects but gets no traffic.
+"""Why a watched person gets no traffic, from the VPN nodes themselves.
 
-Each node runs deploy/node-logs/ship.py. Once a minute it asks the bot which xray users to watch
-(GET /webhooks/node-logs/watch): new devices and those flagged «подключился, но трафика нет». It tails
-xray's access and error logs and sends here only the lines of those users (POST /webhooks/node-logs), plus
-error lines from their IP addresses. The bot keeps KEEP_HOURS of them and reads them as a diagnosis:
-the device never reached the node, its key is refused, connections open and break at once, or traffic flows.
-Both requests carry «Authorization: Bearer <NODE_LOGS_TOKEN>».
+Each node runs deploy/node-agent/agent.py, installed by one command from the admin (the command carries the
+bot's address and its key, made here on first use; NODE_LOGS_TOKEN in .env still works for old installs).
+Once a minute the agent asks the bot whom to watch (GET /webhooks/node-logs/watch): new devices, those flagged
+«подключился, но трафика нет» and those watched by hand — by xray user name, plus the IPs their owners were
+seen at outside the VPN (the cabinet, the panel's subscription requests). It reads xray's logs inside the
+remnanode container and sends here only the lines of those users and the error lines from those IPs, and
+xray's per-user byte counters: how much the device sent and how much came back (POST /webhooks/node-logs).
+The bot keeps KEEP_HOURS of it and reads it as a diagnosis: the device never reached the node, its key is
+refused, the handshake fails, requests leave but answers do not come back, connections break at once,
+or traffic flows. Both requests carry «Authorization: Bearer <key>».
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
+import ipaddress
+import json
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from app import db
 from app.config import get_settings
@@ -41,10 +50,143 @@ KIND_LABELS = {"accepted": "соединение принято", "rejected": "�
                "other": "ошибка"}
 
 
-def token_ok(header: str | None) -> bool:
-    want = str(get_settings().node_logs_token or "").strip()
+KEY_KV = "node_agent_key"
+AGENT_FILE = Path(__file__).resolve().parent.parent / "deploy" / "node-agent" / "agent.py"
+AGENT_SILENT_MINUTES = 10     # an agent that has not called for this long is «не на связи»
+_key: str | None = None
+
+
+async def agent_key() -> str:
+    """The key the node agents use: made once and kept in app_flags, so nothing is set up by hand."""
+    global _key
+    if _key:
+        return _key
+    key = (await db.get_kv(KEY_KV)).strip()
+    if not key:
+        key = secrets.token_urlsafe(24)
+        await db.set_kv(KEY_KV, key)
+    _key = key
+    return key
+
+
+async def token_ok(header: str | None) -> bool:
     got = str(header or "").removeprefix("Bearer ").strip()
-    return bool(want) and hmac.compare_digest(want.encode(), got.encode())
+    if not got:
+        return False
+    wants = [str(get_settings().node_logs_token or "").strip(), await agent_key()]
+    return any(w and hmac.compare_digest(w.encode(), got.encode()) for w in wants)
+
+
+def bot_url() -> str:
+    from urllib.parse import urlsplit
+    public = urlsplit(str(get_settings().webapp_public_url or ""))
+    return f"{public.scheme}://{public.netloc}" if public.netloc else ""
+
+
+def agent_version() -> str:
+    return hashlib.sha256(AGENT_FILE.read_bytes()).hexdigest()[:12]
+
+
+def agent_source(url: str, key: str) -> str:
+    """deploy/node-agent/agent.py with this bot's address, key and version written in."""
+    text = AGENT_FILE.read_text(encoding="utf-8")
+    for name, value in (("BOT_URL", url), ("KEY", key), ("VERSION", agent_version())):
+        text = text.replace(f'{name} = "__{name}__"', f"{name} = {json.dumps(value)}", 1)
+    return text
+
+
+def install_script(url: str, key: str) -> str:
+    """What `curl … | sudo bash` runs on a node: python3 if missing, the agent, a systemd service."""
+    src = f"{url}/node-agent/agent.py?key={key}"
+    return f"""#!/usr/bin/env bash
+# rm-shop node agent: why a person gets no traffic. Reinstalling is safe.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || {{ echo "Запустите от root: ... | sudo bash"; exit 1; }}
+command -v docker >/dev/null || {{ echo "На этом сервере нет docker — это точно нода Remnawave?"; exit 1; }}
+if ! command -v python3 >/dev/null; then
+  if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq python3
+  elif command -v dnf >/dev/null; then dnf install -y -q python3
+  elif command -v yum >/dev/null; then yum install -y -q python3
+  elif command -v apk >/dev/null; then apk add -q python3
+  else echo "Поставьте python3 и запустите команду ещё раз"; exit 1; fi
+fi
+mkdir -p /opt/rm-node-agent
+curl -fsSL '{src}' -o /opt/rm-node-agent/agent.py.new
+mv /opt/rm-node-agent/agent.py.new /opt/rm-node-agent/agent.py
+chmod 700 /opt/rm-node-agent /opt/rm-node-agent/agent.py
+NAME="${{NODE_NAME:-$(hostname)}}"
+cat > /etc/systemd/system/rm-node-agent.service <<UNIT
+[Unit]
+Description=rm-shop node agent
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=NODE_NAME=$NAME
+ExecStart=$(command -v python3) -u /opt/rm-node-agent/agent.py
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable rm-node-agent >/dev/null 2>&1
+systemctl restart rm-node-agent
+echo "Агент запущен на ноде «$NAME». Через минуту он появится в админке. Логи: journalctl -u rm-node-agent -f"
+"""
+
+
+async def install_command() -> str:
+    url = bot_url()
+    if not url:
+        return ""
+    return f"curl -fsSL '{url}/node-agent/install.sh?key={await agent_key()}' | sudo bash"
+
+
+async def note_agent(node: str, query) -> None:
+    """The agent's minute call: who it is and what it can read."""
+    node = str(node or "").strip()[:60]
+    if not node:
+        return
+    info = {"container": str(query.get("container") or "")[:60]}
+    for name in ("lines", "stats"):
+        raw = str(query.get(name) or "").strip()
+        if raw.lstrip("-").isdigit():
+            info[name] = int(raw)
+    await db._pool_req().execute(
+        """INSERT INTO node_agents (node, seen_at, version, info) VALUES ($1, NOW(), $2, $3::jsonb)
+           ON CONFLICT (node) DO UPDATE SET seen_at = NOW(), version = EXCLUDED.version, info = EXCLUDED.info""",
+        node, str(query.get("version") or "")[:40], json.dumps(info))
+
+
+async def agents() -> list[dict]:
+    rows = await db._pool_req().fetch(
+        f"""SELECT node, seen_at, version, info,
+                   seen_at > NOW() - INTERVAL '{AGENT_SILENT_MINUTES} minutes' AS alive
+            FROM node_agents ORDER BY node""")
+    current = agent_version()
+    out = []
+    for r in rows:
+        info = r["info"] if isinstance(r["info"], dict) else json.loads(r["info"] or "{}")
+        alive = bool(r["alive"])
+        problems = []
+        if not alive:
+            problems.append("не выходит на связь")
+        elif not info.get("container"):
+            problems.append("не нашёл контейнер remnanode")
+        else:
+            if info.get("lines") == 0:
+                problems.append("Xray не пишет логи — в профиле ноды log выключен (loglevel или access = none)")
+            if info.get("stats") == 0:
+                problems.append("счётчики трафика Xray недоступны — направление трафика не видно")
+        seen = r["seen_at"]
+        out.append({"node": r["node"], "seen_at": seen.isoformat() if hasattr(seen, "isoformat") else str(seen),
+                    "version": r["version"],
+                    "outdated": bool(r["version"]) and r["version"] != current, "alive": alive,
+                    "problems": problems})
+    return out
 
 
 def _when(ts: str | None, fallback: datetime) -> datetime:
@@ -114,6 +256,112 @@ async def watch_list(rw=None) -> list[str]:
     return sorted(set(names))
 
 
+WATCHED_SQL = f"""
+SELECT d.id, d.telegram_id, d.remnawave_uuid FROM devices d
+WHERE d.remnawave_id IS NOT NULL AND COALESCE(d.kind, '') <> 'router'
+  AND (d.created_at > NOW() - INTERVAL '{WATCH_HOURS} hours'
+       OR d.no_traffic_alert_at > NOW() - INTERVAL '{WATCH_HOURS} hours'
+       OR d.id IN (SELECT device_id FROM node_log_watch WHERE until_at > NOW()))
+"""
+SUB_LOOKUPS = 20          # panel subscription-history lookups per watch request
+SUB_EVERY_MINUTES = 15    # a watched device's subscription requests are asked again after this
+_sub_asked: dict[int, datetime] = {}
+_sub_history_off = False
+_web_noted: dict[tuple[int, str], datetime] = {}
+
+
+def usable_ip(ip: str) -> bool:
+    """A public address of a person, not ours, not a private one."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return False
+    return addr.is_global
+
+
+async def note_ip(telegram_id: int, ip: str, source: str = "web", device_id: int | None = None,
+                  at: datetime | None = None) -> None:
+    ip = str(ip or "").strip()
+    if not usable_ip(ip):
+        return
+    await db._pool_req().execute(
+        """INSERT INTO node_watch_ips (telegram_id, ip, device_id, source, seen_at) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (telegram_id, ip) DO UPDATE SET seen_at = GREATEST(node_watch_ips.seen_at, EXCLUDED.seen_at),
+             device_id = COALESCE(EXCLUDED.device_id, node_watch_ips.device_id), source = EXCLUDED.source""",
+        int(telegram_id), ip, device_id, source, at or datetime.now(timezone.utc))
+
+
+async def note_web_ip(telegram_id: int, ip: str) -> None:
+    """The cabinet was opened from this address: the person's network when the VPN is off.
+    Our own nodes' addresses (VPN on) never match a watched error line, so they do no harm."""
+    now = datetime.now(timezone.utc)
+    key = (int(telegram_id), str(ip))
+    if key in _web_noted and now - _web_noted[key] < timedelta(minutes=10):
+        return
+    _web_noted[key] = now
+    if len(_web_noted) > 5000:
+        _web_noted.clear()
+    try:
+        await note_ip(telegram_id, ip, "web")
+    except Exception:
+        logger.debug("IP кабинета не записан для %s", telegram_id, exc_info=True)
+
+
+def parse_sub_history(payload) -> list[tuple[str, datetime | None]]:
+    """The panel's subscription requests → [(ip, when)]; the VPN app makes them, so it is the device's network."""
+    from app.remnawave import _unwrap, parse_dt
+    data = _unwrap(payload)
+    if isinstance(data, dict):
+        data = data.get("records") or data.get("items") or data.get("history") or []
+    out = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        ip = str(item.get("requestIp") or item.get("ip") or "").strip()
+        if ip:
+            out.append((ip, parse_dt(item.get("requestAt") or item.get("createdAt"))))
+    return out
+
+
+async def _learn_sub_ips(rw, devices: list) -> None:
+    global _sub_history_off
+    if rw is None or _sub_history_off:
+        return
+    now = datetime.now(timezone.utc)
+    due = [d for d in devices if d["remnawave_uuid"]
+           and now - _sub_asked.get(int(d["id"]), datetime.min.replace(tzinfo=timezone.utc))
+           > timedelta(minutes=SUB_EVERY_MINUTES)]
+    for d in due[:SUB_LOOKUPS]:
+        _sub_asked[int(d["id"])] = now
+        got = await rw.safe_get(f"/users/{d['remnawave_uuid']}/subscription-request-history")
+        if isinstance(got, dict) and got.get("_error"):
+            if "404" in str(got["_error"]):
+                _sub_history_off = True    # this panel has no such history: ask no more
+                logger.info("Панель не отдаёт историю запросов подписки — IP берём только из кабинета")
+                return
+            continue
+        for ip, at in parse_sub_history(got)[:20]:
+            if at is None or now - at < timedelta(hours=WATCH_HOURS):
+                await note_ip(int(d["telegram_id"]), ip, "sub", int(d["id"]), at)
+
+
+async def watch_ips(rw=None) -> list[str]:
+    """Where the owners of watched devices were seen outside the VPN lately."""
+    pool = db._pool_req()
+    devices = await pool.fetch(WATCHED_SQL)
+    try:
+        await _learn_sub_ips(rw, devices)
+    except Exception:
+        logger.debug("История подписки не прочитана", exc_info=True)
+    owners = sorted({int(d["telegram_id"]) for d in devices})
+    if not owners:
+        return []
+    rows = await pool.fetch(
+        f"""SELECT DISTINCT ip FROM node_watch_ips WHERE telegram_id = ANY($1::bigint[])
+            AND seen_at > NOW() - INTERVAL '{WATCH_HOURS} hours'""", owners)
+    return sorted(r["ip"] for r in rows)
+
+
 async def _devices_by_email(emails: set[str]) -> dict[str, tuple[int, int]]:
     """xray user name → (device id, telegram id)."""
     if not emails:
@@ -132,10 +380,54 @@ async def _devices_by_email(emails: set[str]) -> dict[str, tuple[int, int]]:
     return out
 
 
-async def ingest(node: str, lines: list, now: datetime | None = None) -> int:
-    """Store the lines a node sent. Error lines without a user get one by IP from that node's recent lines."""
+async def _ip_owners(ips: list[str]) -> dict[str, tuple[int, int]]:
+    """IP → (device, person) from where the owners of watched devices were seen: that device, or their newest one."""
+    if not ips:
+        return {}
+    rows = await db._pool_req().fetch(
+        f"""SELECT DISTINCT ON (w.ip) w.ip, w.telegram_id,
+                   COALESCE(w.device_id, (SELECT d.id FROM devices d WHERE d.telegram_id = w.telegram_id
+                                          AND COALESCE(d.kind, '') <> 'router'
+                                          ORDER BY d.created_at DESC LIMIT 1)) AS device_id
+            FROM node_watch_ips w WHERE w.ip = ANY($1::text[]) AND w.seen_at > NOW() - INTERVAL '{WATCH_HOURS} hours'
+            ORDER BY w.ip, w.seen_at DESC""", ips)
+    return {r["ip"]: (int(r["device_id"]), int(r["telegram_id"])) for r in rows if r["device_id"]}
+
+
+async def ingest_traffic(node: str, traffic: dict, now: datetime | None = None) -> int:
+    """{xray user: [up, down]} bytes since the agent's last send → this minute's row of each device."""
+    now = now or datetime.now(timezone.utc)
+    clean = {}
+    for email, pair in (traffic or {}).items() if isinstance(traffic, dict) else []:
+        try:
+            up, down = (max(0, int(x)) for x in list(pair)[:2])
+        except (TypeError, ValueError):
+            continue
+        if up or down:
+            clean[str(email)] = (up, down)
+    by_email = await _devices_by_email(set(clean))
+    minute = now.replace(second=0, microsecond=0)
+    n = 0
+    for email, (up, down) in clean.items():
+        dev = by_email.get(email)
+        if not dev:
+            continue
+        n += 1
+        await db._pool_req().execute(
+            """INSERT INTO node_traffic (device_id, telegram_id, node, minute, up, down) VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (device_id, node, minute) DO UPDATE
+               SET up = node_traffic.up + EXCLUDED.up, down = node_traffic.down + EXCLUDED.down""",
+            dev[0], dev[1], node, minute, up, down)
+    return n
+
+
+async def ingest(node: str, lines: list, now: datetime | None = None, traffic: dict | None = None) -> int:
+    """Store the lines a node sent. Error lines without a user get one by IP: from that node's recent lines,
+    else from where the owners of watched devices were seen (node_watch_ips)."""
     now = now or datetime.now(timezone.utc)
     node = str(node or "").strip()[:60] or "node"
+    if traffic:
+        await ingest_traffic(node, traffic, now)
     parsed = []
     for item in list(lines or [])[:MAX_LINES]:
         if isinstance(item, dict):
@@ -159,6 +451,8 @@ async def ingest(node: str, lines: list, now: datetime | None = None) -> int:
                    WHERE node = $1 AND ip = ANY($2::text[]) AND device_id IS NOT NULL
                      AND at > NOW() - INTERVAL '6 hours' ORDER BY ip, at DESC""", node, ips):
             by_ip.setdefault(r["ip"], (int(r["device_id"]), int(r["telegram_id"])))
+        for ip, dev in (await _ip_owners([ip for ip in ips if ip not in by_ip])).items():
+            by_ip.setdefault(ip, dev)
     rows = []
     for p in parsed:
         dev = by_email.get(p["email"]) if p["email"] else by_ip.get(p["ip"])
@@ -173,8 +467,15 @@ async def ingest(node: str, lines: list, now: datetime | None = None) -> int:
     global _cleaned_at
     if _cleaned_at is None or now - _cleaned_at > timedelta(minutes=10):
         _cleaned_at = now
-        await pool.execute(f"DELETE FROM node_log_lines WHERE at < NOW() - INTERVAL '{KEEP_HOURS} hours'")
+        await cleanup()
     return len(rows)
+
+
+async def cleanup() -> None:
+    pool = db._pool_req()
+    await pool.execute(f"DELETE FROM node_log_lines WHERE at < NOW() - INTERVAL '{KEEP_HOURS} hours'")
+    await pool.execute(f"DELETE FROM node_traffic WHERE minute < NOW() - INTERVAL '{KEEP_HOURS} hours'")
+    await pool.execute(f"DELETE FROM node_watch_ips WHERE seen_at < NOW() - INTERVAL '{WATCH_HOURS} hours'")
 
 
 async def watch_device(device_id: int, hours: int = 24) -> None:
@@ -190,10 +491,17 @@ FROM node_log_lines WHERE device_id = $1 AND at > $2::timestamptz GROUP BY node,
 """
 
 
-def diagnose(rows: list[dict], *, enabled: bool = True) -> dict:
-    """Counts per kind → {verdict, details}. The verdict is the likely reason in one line."""
+ONE_WAY_MIN_UP = 20 * 1024     # the device sent at least this much…
+ONE_WAY_MAX_DOWN = 64 * 1024   # …and got back less than this and less than a fifth of it
+WORKS_DOWN = 2 * 1024 * 1024   # this much came back through the node: VPN works
+
+
+def diagnose(rows: list[dict], *, enabled: bool = True, traffic: dict | None = None) -> dict:
+    """Counts per kind and the bytes through the node ({up, down}) → {verdict, details}.
+    The verdict is the likely reason in one line."""
     if not enabled:
         return {"verdict": "", "details": [], "seen": False}
+    from app.remnawave import format_bytes
     total: dict[str, int] = {}
     nodes, dests = set(), 0
     for r in rows:
@@ -201,49 +509,79 @@ def diagnose(rows: list[dict], *, enabled: bool = True) -> dict:
         nodes.add(r["node"])
         if r["kind"] == "accepted":
             dests += int(r["dests"])
+    up, down = int((traffic or {}).get("up") or 0), int((traffic or {}).get("down") or 0)
     ok, ends = total.get("accepted", 0), total.get("ends", 0)
     tls = total.get("reality", 0) + total.get("handshake", 0)
     refused = total.get("refused", 0) + total.get("rejected", 0)
-    if not total:
+    one_way = up >= ONE_WAY_MIN_UP and down < ONE_WAY_MAX_DOWN and down * 5 < up
+    if not total and not (up or down):
         verdict = ("До ноды не дошло ни одного соединения: провайдер не пускает к серверу (IP или порт) "
                    "или приложение так и не подключилось")
+    elif down >= WORKS_DOWN:
+        verdict = f"VPN работает: через ноду пришло {format_bytes(down)} — трафик ещё не дошёл до статистики панели"
     elif refused and not ok:
         verdict = "Нода не принимает ключ: устройство выключено, ключ устарел или приложение взяло старую подписку"
     elif tls and not ok:
         verdict = "Соединение доходит, но рукопожатие не проходит — похоже, провайдер режет протокол (DPI)"
+    elif one_way:
+        verdict = ("Запросы от устройства доходят до ноды, а ответы почти не возвращаются — нода не достаёт до "
+                   "сайтов (проверьте её выход в интернет и DNS) или провайдер режет обратный трафик")
     elif ok and ends >= max(3, ok // 2) and dests <= 5:
         verdict = "Соединения открываются и сразу рвутся — похоже на блокировку после рукопожатия"
     elif ok and dests > 5:
         verdict = "Через ноду идут запросы к сайтам — VPN работает, трафик ещё не дошёл до статистики"
-    elif ok:
+    elif ok or up or down:
         verdict = "Соединения есть, но сайтов почти не открывали — возможно, VPN включили и не пользовались"
     else:
         verdict = "В логах только ошибки — смотрите строки ниже"
     details = [f"{KIND_LABELS.get(k, k)}: {v}" for k, v in sorted(total.items(), key=lambda kv: -kv[1])]
+    if up or down:
+        details.append(f"через ноду: от устройства {format_bytes(up)}, к устройству {format_bytes(down)}")
     if dests:
         details.append(f"разных адресов: {dests}")
     if nodes:
         details.append("ноды: " + ", ".join(sorted(nodes)))
-    return {"verdict": verdict, "details": details, "seen": bool(total)}
+    return {"verdict": verdict, "details": details, "seen": bool(total) or bool(up or down)}
 
 
-def shipping() -> bool:
-    """Logs are expected only once a token is set (and the nodes are told to send them)."""
-    return bool(str(get_settings().node_logs_token or "").strip())
+async def shipping() -> bool:
+    """Node data is expected: an agent has called within a day, or the old NODE_LOGS_TOKEN is set."""
+    if str(get_settings().node_logs_token or "").strip():
+        return True
+    return bool(await db._pool_req().fetchval(
+        "SELECT EXISTS (SELECT 1 FROM node_agents WHERE seen_at > NOW() - INTERVAL '1 day')"))
 
 
-async def device_summary(device_id: int, hours: int = 6) -> dict:
+TRAFFIC_SQL = """
+SELECT COALESCE(SUM(up), 0)::bigint AS up, COALESCE(SUM(down), 0)::bigint AS down
+FROM node_traffic WHERE device_id = $1 AND minute > $2::timestamptz
+"""
+
+
+async def device_summary(device_id: int, hours: int = 6, *, enabled: bool | None = None) -> dict:
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    rows = [dict(r) for r in await db._pool_req().fetch(SUMMARY_SQL, int(device_id), since)]
-    out = diagnose(rows, enabled=shipping())
-    if out["verdict"] and not out["seen"] and not await db._pool_req().fetchval(
-            "SELECT EXISTS (SELECT 1 FROM node_log_lines WHERE at > NOW() - INTERVAL '1 hour')"):
-        out = {"verdict": "С нод больше часа не приходят логи — проверьте сборщик на нодах", "details": [], "seen": False}
+    pool = db._pool_req()
+    rows = [dict(r) for r in await pool.fetch(SUMMARY_SQL, int(device_id), since)]
+    t = await pool.fetchrow(TRAFFIC_SQL, int(device_id), since)
+    traffic = {"up": int(t["up"]), "down": int(t["down"])} if t else None
+    out = diagnose(rows, enabled=await shipping() if enabled is None else enabled, traffic=traffic)
+    if out["verdict"] and not out["seen"]:
+        silent = not await pool.fetchval(
+            f"""SELECT EXISTS (SELECT 1 FROM node_agents WHERE seen_at > NOW() - INTERVAL '{AGENT_SILENT_MINUTES} minutes')
+                OR EXISTS (SELECT 1 FROM node_log_lines WHERE at > NOW() - INTERVAL '1 hour')""")
+        if silent:
+            out = {"verdict": "Агенты на нодах не выходят на связь — проверьте их (journalctl -u rm-node-agent)",
+                   "details": [], "seen": False}
+        elif await pool.fetchval(
+                f"""SELECT EXISTS (SELECT 1 FROM node_watch_ips w JOIN devices d ON d.telegram_id = w.telegram_id
+                    WHERE d.id = $1 AND w.seen_at > NOW() - INTERVAL '{WATCH_HOURS} hours')""", int(device_id)):
+            out["details"] = [*out["details"], "с известных IP человека до нод тоже ничего не дошло"]
     return out
 
 
 async def user_view(telegram_id: int) -> dict:
     """The admin's «Логи ноды»: a verdict per device and the latest lines."""
+    enabled = await shipping()
     devices = await db._pool_req().fetch(
         """SELECT d.id, d.title, d.platform, d.client, (w.until_at > NOW()) AS watched FROM devices d
            LEFT JOIN node_log_watch w ON w.device_id = d.id
@@ -252,8 +590,8 @@ async def user_view(telegram_id: int) -> dict:
     for d in devices:
         items.append({"id": int(d["id"]), "title": d["title"] or "без названия",
                       "app": " · ".join(x for x in (d["platform"], d["client"]) if x), "watched": bool(d["watched"]),
-                      **await device_summary(int(d["id"]), hours=24)})
-    return {"enabled": shipping(), "devices": items, "lines": await user_lines(telegram_id)}
+                      **await device_summary(int(d["id"]), hours=24, enabled=enabled)})
+    return {"enabled": enabled, "devices": items, "lines": await user_lines(telegram_id)}
 
 
 async def user_lines(telegram_id: int, limit: int = 200) -> list[dict]:

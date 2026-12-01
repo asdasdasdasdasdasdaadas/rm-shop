@@ -44,13 +44,73 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(self.say(accepted=(40, 25), ends=3).startswith("Через ноду идут запросы"))
         self.assertEqual(node_logs.diagnose([], enabled=False)["verdict"], "")
 
-    def test_token(self):
+    def test_traffic_direction(self):
+        one_way = node_logs.diagnose([{"node": "de1", "kind": "accepted", "n": 12, "dests": 3}],
+                                     traffic={"up": 300_000, "down": 4_000})
+        self.assertTrue(one_way["verdict"].startswith("Запросы от устройства доходят до ноды, а ответы"))
+        self.assertTrue(any(d.startswith("через ноду: от устройства") for d in one_way["details"]))
+        works = node_logs.diagnose([], traffic={"up": 900_000, "down": 30_000_000})
+        self.assertTrue(works["verdict"].startswith("VPN работает"))
+        self.assertTrue(works["seen"])
+        # a handshake that never passes is the reason even if a few bytes went out
+        self.assertTrue(node_logs.diagnose([{"node": "de1", "kind": "reality", "n": 9, "dests": 0}],
+                                           traffic={"up": 50_000, "down": 0})["verdict"].startswith("Соединение доходит"))
+
+
+class KeyTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        node_logs._key = None
+        self.kv = {}
+        for p in (patch.object(db, "get_kv", AsyncMock(side_effect=lambda k: self.kv.get(k, ""))),
+                  patch.object(db, "set_kv", AsyncMock(side_effect=lambda k, v: self.kv.__setitem__(k, v)))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(setattr, node_logs, "_key", None)
+
+    async def test_key_is_made_once_and_the_old_env_token_still_works(self):
         with patch.object(node_logs, "get_settings", return_value=SimpleNamespace(node_logs_token="s3cret")):
-            self.assertTrue(node_logs.token_ok("Bearer s3cret"))
-            self.assertFalse(node_logs.token_ok("Bearer nope"))
-            self.assertFalse(node_logs.token_ok(None))
+            key = await node_logs.agent_key()
+            self.assertGreater(len(key), 20)
+            self.assertEqual(self.kv[node_logs.KEY_KV], key)
+            node_logs._key = None
+            self.assertEqual(await node_logs.agent_key(), key)
+            self.assertTrue(await node_logs.token_ok("Bearer " + key))
+            self.assertTrue(await node_logs.token_ok("Bearer s3cret"))
+            self.assertFalse(await node_logs.token_ok("Bearer nope"))
+            self.assertFalse(await node_logs.token_ok(None))
         with patch.object(node_logs, "get_settings", return_value=SimpleNamespace(node_logs_token="")):
-            self.assertFalse(node_logs.token_ok("Bearer "))
+            self.assertFalse(await node_logs.token_ok("Bearer "))
+            self.assertTrue(await node_logs.token_ok(key))   # the installer passes it bare, in ?key=
+
+    async def test_install_command_and_agent_carry_the_address_and_key(self):
+        settings = SimpleNamespace(node_logs_token="", webapp_public_url="https://lk.example.com/app")
+        with patch.object(node_logs, "get_settings", return_value=settings):
+            cmd = await node_logs.install_command()
+            key = await node_logs.agent_key()
+        self.assertEqual(cmd, f"curl -fsSL 'https://lk.example.com/node-agent/install.sh?key={key}' | sudo bash")
+        script = node_logs.install_script("https://lk.example.com", key)
+        self.assertIn(f"'https://lk.example.com/node-agent/agent.py?key={key}'", script)
+        self.assertIn("systemctl restart rm-node-agent", script)
+        src = node_logs.agent_source("https://lk.example.com", key)
+        self.assertIn('BOT_URL = "https://lk.example.com"', src)
+        self.assertIn(f'KEY = "{key}"', src)
+        self.assertIn(f'VERSION = "{node_logs.agent_version()}"', src)
+        self.assertNotIn("__BOT_URL__", src)
+        compile(src, "agent.py", "exec")
+
+
+class IpTest(unittest.TestCase):
+    def test_only_public_addresses_are_watched(self):
+        self.assertTrue(node_logs.usable_ip("91.1.2.3"))
+        for ip in ("10.0.0.1", "127.0.0.1", "192.168.1.5", "100.64.0.1", "", "nope"):
+            self.assertFalse(node_logs.usable_ip(ip), ip)
+
+    def test_panel_subscription_history(self):
+        got = node_logs.parse_sub_history({"response": {"records": [
+            {"requestIp": "91.1.2.3", "requestAt": "2026-11-22T17:00:00.000Z", "userAgent": "Happ/1.0"},
+            {"userAgent": "no ip"}]}})
+        self.assertEqual([ip for ip, _ in got], ["91.1.2.3"])
+        self.assertEqual(got[0][1], datetime(2026, 11, 22, 17, 0, tzinfo=timezone.utc))
 
 
 class AlertTest(unittest.TestCase):
@@ -103,14 +163,31 @@ class NodeLogsDb(unittest.IsolatedAsyncioTestCase):
         # a later batch: the error line alone still finds its device by the IP
         await node_logs.ingest("de1", [{"f": "e", "line": ENDS}])
         self.assertEqual(await self.pool.fetchval("SELECT device_id FROM node_log_lines WHERE kind='ends'"), 1)
+        await node_logs.note_agent("de1", {"version": "x", "container": "remnanode", "lines": "40", "stats": "1"})
         view = await node_logs.user_view(7)
         self.assertTrue(view["enabled"])
         self.assertEqual(len(view["lines"]), 3)
         self.assertTrue(view["devices"][0]["seen"])
 
     async def test_silent_nodes_are_named_as_such(self):
+        out = await node_logs.device_summary(1, enabled=True)
+        self.assertTrue(out["verdict"].startswith("Агенты на нодах не выходят на связь"))
+
+    async def test_a_failed_handshake_reaches_the_person_by_the_ip_of_their_cabinet(self):
+        await node_logs.note_ip(7, "91.1.2.3", "web")
+        self.assertEqual(await node_logs.watch_ips(None), ["91.1.2.3"])
+        real = REAL.replace("2026/11/22 17:30:03", datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S"))
+        self.assertEqual(await node_logs.ingest("de1", [{"f": "e", "line": real}]), 1)
+        self.assertEqual(await self.pool.fetchval("SELECT device_id FROM node_log_lines WHERE kind='reality'"), 1)
+
+    async def test_traffic_lands_on_the_device(self):
+        await node_logs.ingest("de1", [], traffic={"501": [300_000, 1_000]})
+        await node_logs.ingest("de1", [], traffic={"501": [1, 1], "nobody": [5, 5]})
+        await node_logs.note_agent("de1", {"container": "remnanode"})
         out = await node_logs.device_summary(1)
-        self.assertTrue(out["verdict"].startswith("С нод больше часа не приходят логи"))
+        self.assertTrue(out["verdict"].startswith("Запросы от устройства доходят"))
+        agents = await node_logs.agents()
+        self.assertEqual([a["node"] for a in agents], ["de1"])
 
     async def test_panel_diagnosis_reads_the_device_and_its_ips(self):
         from app import panel_diag, remnawave
@@ -176,36 +253,39 @@ class DiagnosisChoiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("По панели:</b> Нода de1 лежит", text)
 
 
-class ShipperTest(unittest.TestCase):
+class AgentTest(unittest.TestCase):
     def load(self):
-        spec = importlib.util.spec_from_file_location("ship", Path(__file__).parent.parent / "deploy/node-logs/ship.py")
+        spec = importlib.util.spec_from_file_location("agent", Path(__file__).parent.parent / "deploy/node-agent/agent.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
 
-    def test_tail_starts_at_the_end_waits_for_whole_lines_and_follows_rotation(self):
-        ship = self.load()
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "access.log")
-            Path(path).write_text("old line\n")
-            t = ship.Tail(path)
-            self.addCleanup(lambda: t.fh and t.fh.close())
-            self.assertEqual(t.lines(), [])
-            with open(path, "a") as f:
-                f.write("one\ntw")
-            self.assertEqual(t.lines(), ["one"])
-            with open(path, "a") as f:
-                f.write("o\n")
-            self.assertEqual(t.lines(), ["two"])
-            os.rename(path, path + ".1")
-            Path(path).write_text("fresh\n")
-            self.assertEqual(t.lines(), ["fresh"])
-
     def test_access_regex_finds_ip_and_user(self):
-        ship = self.load()
-        m = ship.ACCESS.search(ACC)
+        agent = self.load()
+        m = agent.ACCESS.search(ACC)
         self.assertEqual((m.group(1), m.group(3)), ("91.1.2.3", "501"))
-        self.assertEqual(ship.ANY_IP.search(REAL).group(1), "91.1.2.3")
+        self.assertEqual(agent.ANY_IP.search(REAL).group(1), "91.1.2.3")
+
+    def test_counters_count_growth_and_panel_resets_for_watched_users_only(self):
+        agent = self.load()
+        stats = agent.Stats("remnanode")
+        stats.cmd = ["rw-core"]
+        answers = iter([
+            {"stat": [{"name": "user>>>501>>>traffic>>>uplink", "value": "1000"},
+                      {"name": "user>>>501>>>traffic>>>downlink", "value": "50"},
+                      {"name": "user>>>999>>>traffic>>>uplink", "value": "7"}]},
+            {"stat": [{"name": "user>>>501>>>traffic>>>uplink", "value": "1500"},
+                      {"name": "user>>>501>>>traffic>>>downlink", "value": "20"},   # the panel reset it
+                      {"name": "user>>>999>>>traffic>>>uplink", "value": "70"}]},
+        ])
+        stats._query = lambda cmd: next(answers)
+        self.assertEqual(stats.read({"501"}), {})          # the first read is only a baseline
+        self.assertEqual(stats.read({"501"}), {"501": [500, 20]})
+
+    def test_an_agent_without_the_bot_filled_in_refuses_to_start(self):
+        agent = self.load()
+        with self.assertRaises(SystemExit):
+            agent.main()
 
 
 if __name__ == "__main__":
