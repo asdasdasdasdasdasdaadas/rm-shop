@@ -1,10 +1,14 @@
-"""«Шеринг подписки»: one device used from many IP addresses at once, or from too many in a day.
+"""«Шеринг подписки»: one device used from many networks at once, for a while.
 
 Every 10 minutes the bot asks Remnawave which IPs each node sees (POST /connections/by-node/{uuid},
 then GET /connections/by-node/{jobId}: users[].ips[].{ip, lastSeen}). Each device is its own panel user,
-so the IPs land per device in device_ips (kept 30 days). The admin gets a message when a device has
-sharing_alert_simultaneous IPs seen in the last 10 minutes, or sharing_alert_daily IPs within 24 hours.
-One message per device per 3 days, sooner when the number of IPs grew by half since the last one.
+so the IPs land per device in device_ips (kept 30 days), and each check notes devices seen from 2+ networks
+within 10 minutes in device_ip_peaks. Networks, not addresses (db.ip_net): mobile data hands one phone a new IP
+from the operator's pool every few hours, and switching Wi-Fi to LTE shows two networks for one check — neither
+is sharing. The admin gets a message when a device was at sharing_alert_simultaneous networks at once in
+3 checks within 24 hours, or at sharing_alert_daily networks a day. The block (sharing_block_*) is stricter:
+its daily count also needs 2+ networks at once in 3 checks, so travelling alone never punishes anyone.
+One message per device per 3 days, sooner when the count grew by half since the last one.
 It goes to the live channel when one is set, otherwise to each admin in private, like «Застрял на подключении».
 Panels without the connections API (older than mid-2026) just switch the check off until the next restart.
 
@@ -112,7 +116,9 @@ async def collect(rw) -> int:
             for ip, when in ips:
                 if ip not in bucket or when > bucket[ip]:
                     bucket[ip] = when
-    return await db.store_device_ips(seen)
+    stored = await db.store_device_ips(seen)
+    await db.record_ip_peaks(NOW_MINUTES)
+    return stored
 
 
 def _ago(when: datetime | None, now: datetime) -> str:
@@ -125,6 +131,17 @@ def _ago(when: datetime | None, now: datetime) -> str:
         return f"{minutes} мин назад"
     hours = minutes // 60
     return f"{hours} ч назад" if hours < 24 else f"{hours // 24} дн назад"
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    n = abs(n) % 100
+    if 11 <= n <= 14:
+        return many
+    return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
+
+
+def _nets(n: int) -> str:
+    return f"{n} {_plural(n, 'сеть', 'сети', 'сетей')}"
 
 
 def _admin_link() -> str:
@@ -141,7 +158,11 @@ def format_alert(row: dict, ips: list[dict], now: datetime | None = None, *,
         lines[-1:-1] = list(actions) or ["Все ключи выключены, в боте заблокирован. Пополнение их не включит."]
     app_bits = " · ".join(escape(str(x)) for x in (row.get("platform"), row.get("client")) if x)
     lines.append(f"Устройство: <b>{escape(str(row.get('title') or 'без названия'))}</b>" + (f" · {app_bits}" if app_bits else ""))
-    lines.append(f"Одновременно: <b>{int(row['now_ips'])} IP</b> · за сутки: <b>{int(row['day_ips'])} IP</b>")
+    together = int(row.get("together") or 0)
+    lines.append(f"Одновременно: до <b>{_nets(int(row['now_ips']))}</b>"
+                 + (f" · держалось {together * POLL_SECONDS // 60} мин за сутки" if together else ""))
+    addrs = int(row.get("day_addrs") or row["day_ips"])
+    lines.append(f"За сутки: <b>{_nets(int(row['day_ips']))}</b>" + (f" ({addrs} IP)" if addrs != int(row["day_ips"]) else ""))
     lines.append("")
     for item in ips[:SHOW_IPS]:
         lines.append(f"<code>{escape(str(item['ip']))}</code> — {_ago(parse_dt(item['last_seen']), now)}")
@@ -242,7 +263,7 @@ async def punish(rw, bot, row: dict) -> list[str]:
             await db.log_billing_event(tid, "sharing", source="sharing", amount=-taken, balance_after=after,
                                        note=f"Шеринг: баланс до {_rub(target)}")
         done.append(f"💸 Баланс: {_rub(after)}" + (f" (списано {_rub(taken)})" if taken else ""))
-    reason = (f"Шеринг: {int(row['now_ips'])} IP одновременно, {int(row['day_ips'])} за сутки "
+    reason = (f"Шеринг: {_nets(int(row['now_ips']))} одновременно, {int(row['day_ips'])} за сутки "
               f"({row.get('title') or 'устройство'})")
     await db.set_user_blocked(tid, True, reason)
     done.append("⛔️ Пометка «Шеринг», в боте заблокирован")
@@ -265,6 +286,7 @@ async def block_due(rw, bot) -> list[dict]:
         actions = await punish(rw, bot, row)
         caught.append({"telegram_id": tid, "username": row.get("username"), "first_name": row.get("first_name"),
                        "title": row.get("title"), "now_ips": int(row["now_ips"]), "day_ips": int(row["day_ips"]),
+                       "together": int(row.get("together") or 0),
                        "actions": [re.sub(r"<[^>]+>", "", a) for a in actions]})
         if s.sharing_notify_user:
             await notify_blocked(bot, tid)

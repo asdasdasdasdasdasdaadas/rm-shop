@@ -6324,28 +6324,73 @@ async def store_device_ips(seen: dict[int, dict[str, datetime]]) -> int:
     return len(pids)
 
 
+SHARING_SUSTAIN_CHECKS = 3   # «at once» counts when it lasted this many 10-minute checks within a day
+
+
+def _sharing_stats(simultaneous_param: str, extra: str = "") -> str:
+    """CTE `st`: per device over the last 24 hours —
+    now_ips   the most networks seen at once in one check,
+    together  how many 10-minute checks had at least `simultaneous` networks at once,
+    multi     how many checks had 2+ networks at once,
+    day_ips   distinct networks, day_addrs distinct addresses (just for the card).
+    A network is ip_net(): one phone on mobile data gets many IPs, but from its operator's few networks."""
+    bucket = "floor(extract(epoch FROM at) / 600)"
+    return f"""s AS (
+               SELECT i.device_id, COUNT(DISTINCT ip_net(i.ip))::int AS day_ips, COUNT(*)::int AS day_addrs
+               FROM device_ips i WHERE i.last_seen > NOW() - INTERVAL '24 hours' GROUP BY i.device_id),
+           p AS (
+               SELECT device_id, MAX(nets)::int AS peak,
+                      COUNT(DISTINCT {bucket}) FILTER (WHERE nets >= {simultaneous_param})::int AS together,
+                      COUNT(DISTINCT {bucket})::int AS multi
+               FROM device_ip_peaks WHERE at > NOW() - INTERVAL '24 hours' GROUP BY device_id),
+           st AS (
+               SELECT s.device_id, COALESCE(p.peak, 1) AS now_ips, s.day_ips, s.day_addrs,
+                      COALESCE(p.together, 0) AS together, COALESCE(p.multi, 0) AS multi{extra}
+               FROM s LEFT JOIN p ON p.device_id = s.device_id)"""
+
+
+def _sharing_hit(simultaneous_param: str, daily_param: str, *, strict: bool) -> str:
+    """Many networks at once for a while, or many networks a day.
+    strict (the block): the daily count also needs 2+ networks at once for a while — a phone that only moves
+    between Wi-Fi and mobile data is never at two networks for long, so nobody is punished for travelling.
+    Not strict (the warning): the daily count alone is enough, so a key used by turns in the day is still seen."""
+    daily = f"st.day_ips >= {daily_param}"
+    if strict:
+        daily = f"({daily} AND st.multi >= {SHARING_SUSTAIN_CHECKS})"
+    return f"(st.together >= {SHARING_SUSTAIN_CHECKS} OR {daily})"
+
+
+async def record_ip_peaks(now_minutes: int = 10) -> int:
+    """After a check: remember every device seen from 2+ networks within the last now_minutes."""
+    return int(await _pool_req().fetchval(
+        """WITH ins AS (
+               INSERT INTO device_ip_peaks (device_id, at, nets)
+               SELECT device_id, NOW(), COUNT(DISTINCT ip_net(ip))::int FROM device_ips
+               WHERE last_seen > NOW() - make_interval(mins => $1::int)
+               GROUP BY device_id HAVING COUNT(DISTINCT ip_net(ip)) >= 2
+               ON CONFLICT DO NOTHING RETURNING 1)
+           SELECT COUNT(*) FROM ins""", int(now_minutes)) or 0)
+
+
 async def claim_sharing_alerts(simultaneous: int, daily: int, now_minutes: int = 10, repeat_days: int = 3,
                                limit: int = 20) -> list[dict]:
-    """Devices over a threshold that were not reported within repeat_days (or whose IP count grew by half
-    since the last report); marks them reported and returns who, which device and the counts."""
+    """Devices over a threshold (see _sharing_hit) that were not reported within repeat_days (or whose count grew
+    by half since the last report); marks them reported and returns who, which device and the counts."""
     rows = await _pool_req().fetch(
-        """WITH s AS (
-               SELECT i.device_id,
-                      COUNT(*) FILTER (WHERE i.last_seen > NOW() - make_interval(mins => $3::int))::int AS now_ips,
-                      COUNT(*)::int AS day_ips
-               FROM device_ips i WHERE i.last_seen > NOW() - INTERVAL '24 hours' GROUP BY i.device_id),
+        f"""WITH {_sharing_stats("$1")},
            hit AS (
-               SELECT s.* FROM s JOIN devices d ON d.id = s.device_id JOIN users u ON u.telegram_id = d.telegram_id
-               WHERE (s.now_ips >= $1 OR s.day_ips >= $2) AND u.blocked_at IS NULL
-                 AND (d.sharing_alert_at IS NULL OR d.sharing_alert_at < NOW() - ($4::int * INTERVAL '1 day')
-                      OR GREATEST(s.now_ips, s.day_ips) * 2 >= COALESCE(d.sharing_alert_ips, 0) * 3)
-               ORDER BY s.now_ips DESC, s.day_ips DESC LIMIT $5)
+               SELECT st.* FROM st JOIN devices d ON d.id = st.device_id JOIN users u ON u.telegram_id = d.telegram_id
+               WHERE {_sharing_hit("$1", "$2", strict=False)} AND u.blocked_at IS NULL
+                 AND (d.sharing_alert_at IS NULL OR d.sharing_alert_at < NOW() - ($3::int * INTERVAL '1 day')
+                      OR GREATEST(st.now_ips, st.day_ips) * 2 >= COALESCE(d.sharing_alert_ips, 0) * 3)
+               ORDER BY st.together DESC, st.now_ips DESC, st.day_ips DESC LIMIT $4)
            UPDATE devices d SET sharing_alert_at = NOW(), sharing_alert_ips = GREATEST(hit.now_ips, hit.day_ips)
            FROM hit, users u
            WHERE d.id = hit.device_id AND u.telegram_id = d.telegram_id
            RETURNING d.id AS device_id, d.telegram_id, u.username, u.first_name, d.title, d.platform, d.client,
-                     d.created_at, d.used_traffic_bytes, d.lifetime_traffic_bytes, hit.now_ips, hit.day_ips""",
-        int(simultaneous), int(daily), int(now_minutes), int(repeat_days), int(limit))
+                     d.created_at, d.used_traffic_bytes, d.lifetime_traffic_bytes, hit.now_ips, hit.day_ips,
+                     hit.day_addrs, hit.together""",
+        int(simultaneous), int(daily), int(repeat_days), int(limit))
     return [dict(r) for r in rows]
 
 
@@ -6359,19 +6404,16 @@ async def device_ips_recent(device_id: int) -> list[dict]:
 async def sharing_offenders(simultaneous: int, daily: int, now_minutes: int = 10, limit: int = 20) -> list[dict]:
     """Not-yet-blocked people with a device over the block thresholds: one row each, their worst device."""
     rows = await _pool_req().fetch(
-        """WITH s AS (
-               SELECT i.device_id,
-                      COUNT(*) FILTER (WHERE i.last_seen > NOW() - make_interval(mins => $3::int))::int AS now_ips,
-                      COUNT(*)::int AS day_ips
-               FROM device_ips i WHERE i.last_seen > NOW() - INTERVAL '24 hours' GROUP BY i.device_id)
+        f"""WITH {_sharing_stats("$1")}
            SELECT DISTINCT ON (d.telegram_id)
                   d.id AS device_id, d.telegram_id, u.username, u.first_name, d.title, d.platform, d.client,
-                  d.created_at, d.used_traffic_bytes, d.lifetime_traffic_bytes, s.now_ips, s.day_ips
-           FROM s JOIN devices d ON d.id = s.device_id JOIN users u ON u.telegram_id = d.telegram_id
-           WHERE (s.now_ips >= $1 OR s.day_ips >= $2) AND u.blocked_at IS NULL
-           ORDER BY d.telegram_id, s.now_ips DESC, s.day_ips DESC
-           LIMIT $4""",
-        int(simultaneous), int(daily), int(now_minutes), int(limit))
+                  d.created_at, d.used_traffic_bytes, d.lifetime_traffic_bytes, st.now_ips, st.day_ips,
+                  st.day_addrs, st.together
+           FROM st JOIN devices d ON d.id = st.device_id JOIN users u ON u.telegram_id = d.telegram_id
+           WHERE {_sharing_hit("$1", "$2", strict=True)} AND u.blocked_at IS NULL
+           ORDER BY d.telegram_id, st.together DESC, st.now_ips DESC, st.day_ips DESC
+           LIMIT $3""",
+        int(simultaneous), int(daily), int(limit))
     return [dict(r) for r in rows]
 
 
@@ -6408,17 +6450,13 @@ async def refund_sharing_penalty(telegram_id: int) -> tuple[int, int]:
 
 
 async def sharing_top(limit: int = 10) -> list[dict]:
-    """Devices with the most IPs right now / today, for «Проверить сейчас»: who is close to the thresholds."""
+    """Devices with the most networks at once / today, for «Проверить сейчас»: who is close to the thresholds."""
     rows = await _pool_req().fetch(
-        """WITH s AS (
-               SELECT i.device_id,
-                      COUNT(*) FILTER (WHERE i.last_seen > NOW() - INTERVAL '10 minutes')::int AS now_ips,
-                      COUNT(*)::int AS day_ips
-               FROM device_ips i WHERE i.last_seen > NOW() - INTERVAL '24 hours' GROUP BY i.device_id)
-           SELECT d.id AS device_id, d.telegram_id, u.username, u.first_name, d.title, s.now_ips, s.day_ips,
-                  (u.blocked_at IS NOT NULL) AS blocked
-           FROM s JOIN devices d ON d.id = s.device_id JOIN users u ON u.telegram_id = d.telegram_id
-           ORDER BY s.now_ips DESC, s.day_ips DESC, d.id LIMIT $1""", int(limit))
+        f"""WITH {_sharing_stats("2")}
+           SELECT d.id AS device_id, d.telegram_id, u.username, u.first_name, d.title, st.now_ips, st.day_ips,
+                  st.day_addrs, st.together, (u.blocked_at IS NOT NULL) AS blocked
+           FROM st JOIN devices d ON d.id = st.device_id JOIN users u ON u.telegram_id = d.telegram_id
+           ORDER BY st.multi DESC, st.now_ips DESC, st.day_ips DESC, d.id LIMIT $1""", int(limit))
     return [dict(r) for r in rows]
 
 
@@ -6426,10 +6464,13 @@ async def clear_device_ips(telegram_id: int) -> None:
     """Forget a person's IPs, so an unblocked person is not caught again on yesterday's addresses."""
     await _pool_req().execute(
         "DELETE FROM device_ips WHERE device_id IN (SELECT id FROM devices WHERE telegram_id = $1)", int(telegram_id))
+    await _pool_req().execute(
+        "DELETE FROM device_ip_peaks WHERE device_id IN (SELECT id FROM devices WHERE telegram_id = $1)", int(telegram_id))
 
 
 async def prune_device_ips(keep_days: int = 30) -> None:
     await _pool_req().execute("DELETE FROM device_ips WHERE last_seen < NOW() - ($1::int * INTERVAL '1 day')", int(keep_days))
+    await _pool_req().execute("DELETE FROM device_ip_peaks WHERE at < NOW() - INTERVAL '2 days'")
 
 
 CABINET_VISIT_GAP_MINUTES = 3
