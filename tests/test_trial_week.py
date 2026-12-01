@@ -101,6 +101,17 @@ class TrialWeekDbTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual((until - datetime.now(timezone.utc)).total_seconds(), 7 * 86400, delta=60)
         self.assertTrue(await db.user_trial_on(1))
 
+    async def test_admin_reset_gives_a_fresh_week(self):
+        await self.user(8, online=True)
+        await trial_week.claim(8, await db.get_user(8), source='user')
+        await self.pool.execute("UPDATE users SET trial_until=NOW() - INTERVAL '1 day', trial_mid_sent_at=NOW() WHERE telegram_id=8")
+        self.assertTrue(await db.reset_trial(8))
+        user = await db.get_user(8)
+        self.assertEqual((user['trial_used'], user['trial_week_days'], user['trial_until'], user['trial_mid_sent_at']),
+                         (False, None, None, None))
+        row = await trial_week.claim(8, user, source='user')
+        self.assertGreater(row['trial_until'], datetime.now(timezone.utc) + timedelta(days=6))
+
     async def test_someone_already_online_starts_the_week_at_once(self):
         await self.user(2, online=True)
         row = await trial_week.claim(2, await db.get_user(2), source='auto')
