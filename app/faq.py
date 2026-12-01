@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from html import escape
 
 from app.config import get_settings, shop_overlay
 from app.texts import days_text
@@ -154,16 +153,6 @@ def default_faq_items(*, trial_days: int | None = None) -> list[dict[str, str]]:
     return items
 
 
-def faq_html() -> str:
-    lines = ["<b>Частые вопросы</b>", ""]
-    for item in faq_items():
-        lines.append(f"<b>{escape(item['q'])}</b>")
-        lines.append(escape(item["a"]))
-        lines.append("")
-    lines.append("Если не помогло — напишите в поддержку.")
-    return "\n".join(lines).strip()
-
-
 def validate_faq(value):
     if value is None:
         return None
@@ -180,14 +169,3 @@ def validate_faq(value):
     return result
 
 
-def faq_pages() -> list[str]:
-    header = "<b>Частые вопросы</b>"
-    pages, current = [], header
-    for item in faq_items():
-        block = f"\n\n<b>{escape(item['q'])}</b>\n{escape(item['a'])}"
-        if len((current + block).encode('utf-16-le')) // 2 > 3800:
-            pages.append(current)
-            current = header
-        current += block
-    pages.append(current + "\n\nЕсли не помогло — напишите в поддержку.")
-    return pages

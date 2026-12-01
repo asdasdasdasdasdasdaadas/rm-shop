@@ -281,11 +281,7 @@ const inMenu = (s: (typeof sections)[number]) => s.id !== "client" && (s.id === 
 function readRoute() {
   const raw =
     location.hash.slice(1) ||
-    (location.pathname.endsWith("/stats")
-      ? "statistics"
-      : location.pathname.endsWith("/promo")
-        ? "promo"
-        : "overview");
+    (location.pathname.endsWith("/stats") ? "statistics" : "overview");
   return sections.some((s) => s.id === raw.split("?")[0]) ? raw : "overview";
 }
 class ErrorBoundary extends Component<
@@ -643,9 +639,6 @@ function Workspace({
       break;
     case "settings":
       page = <SettingsPage initial={params.get("section") || "general"} />;
-      break;
-    case "promo":
-      page = <OverviewPage />;
       break;
     case "ads":
       page = <AdsPage />;

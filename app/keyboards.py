@@ -37,18 +37,6 @@ def welcome_text() -> str:
     return notice_text("welcome", brand=get_settings().brand_name) + "\n\n" + legal_text()
 
 
-def tariff_block(*, referral: bool = True) -> str:
-    """Short price and terms block for the first /start message. Switched off in the admin panel settings."""
-    settings = get_settings()
-    price = max(1, int(getattr(settings, 'vpn_day_price_rub', 6) or 6))
-    minimum = max(1, int(getattr(settings, 'balance_topup_min', 50) or 50))
-    lines = [f'💸 <b>{price} ₽ в день</b> за устройство · без подписки · пополнение от {minimum} ₽']
-    if referral and getattr(settings, 'referral_program_enabled', False):
-        from app.referral_terms import REFERRAL_BONUS_RUB as bonus
-        lines.append(f'🎁 Позовите друга: ему {bonus} ₽ сразу, вам {bonus} ₽, когда он подключит VPN')
-    return '\n'.join(lines)
-
-
 def main_menu_text(first_name: str | None, balance_rub: int | None = None) -> str:
     """Main menu body. Fixed in code: the admin panel no longer overrides it."""
     name = escape(str(first_name or "").strip())
@@ -386,39 +374,6 @@ def share_keyboard(bot_username: str, telegram_id: int, *, story_offer: bool = F
     if story_btn:
         builder.row(story_btn)
     builder.row(InlineKeyboardButton(text="Главное меню", callback_data="profile"))
-    return builder.as_markup()
-
-
-def _telegram_profile_url(telegram_id: int, username: str | None) -> str:
-    handle = (username or "").lstrip("@").strip()
-    if handle:
-        return f"https://t.me/{handle}"
-    return f"tg://user?id={int(telegram_id)}"
-
-
-
-
-def payout_mod_keyboard(
-    payout_id: int, username: str | None, telegram_id: int
-) -> InlineKeyboardMarkup:
-    builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(
-            text="Открыть профиль",
-            url=_telegram_profile_url(telegram_id, username),
-        )
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="Выплачено",
-            callback_data=f"po_ok:{payout_id}",
-        ),
-        InlineKeyboardButton(
-            text="Отказать",
-            callback_data=f"po_no:{payout_id}",
-            style="danger",
-        ),
-    )
     return builder.as_markup()
 
 

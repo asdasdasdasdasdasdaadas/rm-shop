@@ -398,5 +398,3 @@ async def ids_for(reason: str, days: int = 30, source: str = "all") -> list[int]
     return out
 
 
-def reason_label(reason: str) -> str:
-    return REASONS.get(reason, ("", ""))[0]

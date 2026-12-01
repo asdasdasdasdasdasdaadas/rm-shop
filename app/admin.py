@@ -55,7 +55,6 @@ from app.remnawave import (
     panel_used_traffic_bytes,
     panel_user_agent,
 )
-from app.texts import rub_text
 from app.tg_err import fail_extra, telegram_fail_reason
 
 logger = logging.getLogger("rm-shop.admin")
@@ -812,23 +811,6 @@ def _promo_public(row: dict) -> dict:
     }
 
 
-def _parse_promo_expires(raw) -> object:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    from datetime import datetime, timezone
-
-    try:
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        dt = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ValueError("Неверная дата срока") from exc
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
 async def api_ad_links(request: web.Request) -> web.Response:
     denied = _need_auth(request)
     if denied:
@@ -998,87 +980,10 @@ async def api_promo_codes(request: web.Request) -> web.Response:
     denied = _need_auth(request)
     if denied:
         return denied
-    if request.method == "GET":
-        archived = str(request.query.get("archived") or "") in {"1", "true", "yes"}
-        items = [_promo_public(r) for r in await db.list_promo_codes(include_archived=archived)]
-        return web.json_response({"ok": True, "items": items})
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    try:
-        expires = _parse_promo_expires(body.get("expires_at"))
-        max_uses = body.get("max_uses")
-        if max_uses in ("", None):
-            max_uses = None
-        else:
-            max_uses = int(max_uses)
-        row = await db.create_promo_code(
-            code=str(body.get("code") or ""),
-            days=int(body.get("days") or 0),
-            max_uses=max_uses,
-            expires_at=expires,
-            enabled=bool(body.get("enabled", True)),
-        )
-    except (TypeError, ValueError) as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=400)
-    return web.json_response({"ok": True, "item": _promo_public(row)})
-
-
-async def api_promo_code_update(request: web.Request) -> web.Response:
-    denied = _need_auth(request)
-    if denied:
-        return denied
-    try:
-        promo_id = int(request.match_info["promo_id"])
-    except (KeyError, TypeError, ValueError):
-        return web.json_response({"ok": False, "error": "Промокод не найден"}, status=404)
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    kwargs: dict = {}
-    if "days" in body:
-        try:
-            kwargs["days"] = int(body.get("days"))
-        except (TypeError, ValueError):
-            return web.json_response({"ok": False, "error": "Неверные дни"}, status=400)
-    if "max_uses" in body:
-        raw = body.get("max_uses")
-        if raw in ("", None):
-            kwargs["max_uses"] = None
-        else:
-            try:
-                kwargs["max_uses"] = int(raw)
-            except (TypeError, ValueError):
-                return web.json_response({"ok": False, "error": "Неверный лимит"}, status=400)
-    if "expires_at" in body:
-        try:
-            kwargs["expires_at"] = _parse_promo_expires(body.get("expires_at"))
-        except ValueError as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=400)
-    if "enabled" in body:
-        kwargs["enabled"] = bool(body.get("enabled"))
-    try:
-        row = await db.update_promo_code(promo_id, **kwargs)
-    except ValueError as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=400)
-    if not row:
-        return web.json_response({"ok": False, "error": "Промокод не найден"}, status=404)
-    return web.json_response({"ok": True, "item": _promo_public(row)})
-
-
-async def api_promo_code_archive(request: web.Request) -> web.Response:
-    denied = _need_auth(request)
-    if denied:
-        return denied
-    try:
-        promo_id = int(request.match_info["promo_id"])
-    except (KeyError, TypeError, ValueError):
-        return web.json_response({"ok": False, "error": "Промокод не найден"}, status=404)
-    if not await db.archive_promo_code(promo_id):
-        return web.json_response({"ok": False, "error": "Промокод уже скрыт или не найден"}, status=404)
-    return web.json_response({"ok": True})
+    # Promo codes are retired: only the history stays readable (statistics export).
+    archived = str(request.query.get("archived") or "") in {"1", "true", "yes"}
+    items = [_promo_public(r) for r in await db.list_promo_codes(include_archived=archived)]
+    return web.json_response({"ok": True, "items": items})
 
 
 async def api_payouts(request: web.Request) -> web.Response:
@@ -3843,7 +3748,6 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin", admin_redirect)
     app.router.add_get("/admin/", admin_index)
     app.router.add_get("/admin/stats", admin_index)
-    app.router.add_get("/admin/promo", admin_index)
     app.router.add_get("/admin/api/build", api_admin_build)
     app.router.add_post("/admin/api/login", api_login)
     app.router.add_post("/admin/api/logout", api_logout)

@@ -45,6 +45,7 @@ class ResumeCheckoutTest(unittest.IsolatedAsyncioTestCase):
 class FunnelSelectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_gift_first_connection_balance_and_cooldown(self):
         conn = sqlite3.connect(':memory:')
+        conn.create_function('NOW', 0, lambda: '2026-09-20 12:00:00')  # the free week's «trial_until > NOW()»
         self.addCleanup(conn.close)
         conn.row_factory = sqlite3.Row
         conn.executescript('''
@@ -56,7 +57,7 @@ class FunnelSelectionTest(unittest.IsolatedAsyncioTestCase):
             CREATE TABLE payment_receipts (telegram_id INTEGER, router_days INTEGER, created_at TEXT);
             CREATE TABLE message_log (telegram_id INTEGER, status TEXT, kind TEXT, created_at TEXT);
         ''')
-        conn.executescript("ALTER TABLE users ADD COLUMN vpn_feedback TEXT; ALTER TABLE devices ADD COLUMN last_online_at TEXT; CREATE TABLE tickets(telegram_id INTEGER,status TEXT);")
+        conn.executescript("ALTER TABLE users ADD COLUMN vpn_feedback TEXT; ALTER TABLE users ADD COLUMN trial_until TEXT; ALTER TABLE devices ADD COLUMN last_online_at TEXT; CREATE TABLE tickets(telegram_id INTEGER,status TEXT);")
         async def fetch(sql, *args):
             sql = sql.replace("timezone('utc', now())", 'NOW()').replace('::int', '')
             sql = sql.replace("NOW() - INTERVAL '48 hours'", "'2026-09-18 12:00:00'")

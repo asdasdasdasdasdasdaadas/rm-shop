@@ -251,10 +251,6 @@ def validate_vpn_apps(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def default_ids() -> list[str]:
-    return [x["id"] for x in DEFAULT_VPN_APPS]
-
-
 def admin_vpn_apps() -> list[dict[str, Any]]:
     """The list as the admin sees it: the saved order, and every built-in app is always there.
 

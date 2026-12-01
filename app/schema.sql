@@ -1595,3 +1595,12 @@ DROP TRIGGER IF EXISTS devices_birth ON devices;
 CREATE TRIGGER devices_birth AFTER INSERT ON devices FOR EACH ROW EXECUTE FUNCTION track_device_birth();
 INSERT INTO device_births (device_id, telegram_id, created_at)
 SELECT id, telegram_id, created_at FROM devices WHERE created_at IS NOT NULL ON CONFLICT (device_id) DO NOTHING;
+
+-- Пробная неделя (app/trial_week.py): calendar days of VPN, free on every device, that start at the first
+-- connection. trial_week_days is set when the week is taken (the balance gets nothing), trial_until when it starts.
+-- People who took the old balance gift keep trial_week_days NULL and are billed as before.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_week_days INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_until TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_mid_sent_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_last_day_sent_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS users_trial_until_idx ON users (trial_until) WHERE trial_until IS NOT NULL;

@@ -216,7 +216,7 @@ class FailedPaymentTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(webapp, 'fulfill_pay_order', AsyncMock()) as fulfill, \
                 patch('app.widgets_more.get_settings', return_value=SimpleNamespace(
                     plan_by_code=lambda code: {'topup_rub': 300}, brand_name='VPN')), \
-                patch('app.widgets.get_settings', return_value=SimpleNamespace(brand_name='VPN')), \
+                patch('app.widgets.get_settings', return_value=SimpleNamespace(brand_name='VPN', widgets_enabled=True)), \
                 patch('app.keyboards.mini_app_url', return_value='https://vpn.test/app'):
             resp = await webapp.cispay_webhook(req)
         return resp, bot, claim, fulfill

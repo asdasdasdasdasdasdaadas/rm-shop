@@ -11,7 +11,6 @@ from io import BytesIO
 
 from aiohttp import web
 from aiogram import Bot
-from aiogram.enums import ParseMode
 from aiogram.types import LabeledPrice
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
@@ -27,14 +26,11 @@ from app.keyboards import (
     invite_copy_text,
     invite_share_text,
     invite_url,
-    share_keyboard,
     support_url,
 )
 from app.referral_terms import referral_terms
 from app.referrals import (
-    after_topup_keyboard,
     referral_payout_public,
-    topup_ok_text,
     trial_grant_rub,
     trial_is_available,
 )
@@ -52,8 +48,8 @@ from app.remnawave import (
 from app.cispay import CISPayClient, CISPayError, resolve_payment_method
 from app.sync import fetch_panel
 from app import webassets
-from app.notices import notice_text
 from app.texts import days_text, minutes_text, rub_text
+from app.trial_week import view as trial_week_view
 from app.balance import sync_user_billing
 from app import first_bonus, friend_gifts, friend_nft
 from app.block import blocked_notice
@@ -181,10 +177,6 @@ async def _avatar_url(bot: Bot, telegram_id: int) -> str:
     return await _within(task, "")
 
 
-
-
-
-
 def _init_data(request: web.Request) -> str:
     return request.headers.get("X-Init-Data") or request.query.get("initData") or ""
 
@@ -242,27 +234,6 @@ async def _require_tg(request: web.Request) -> tuple[int | None, web.Response | 
         return None, json_error("Ссылка недействительна или истекла", 401)
     denied = await _if_blocked(telegram_id)
     if denied is not None:
-        return None, denied
-    return telegram_id, None
-
-
-async def _require_miniapp(request: web.Request) -> tuple[int | None, web.Response | None]:
-    denied = await _if_down()
-    if denied:
-        return None, denied
-    settings = get_settings()
-    raw = _init_data(request)
-    if not raw:
-        return None, json_error("Историю можно выложить только из приложения, не из браузера", 401)
-    try:
-        parsed = safe_parse_webapp_init_data(settings.bot_token, raw)
-    except ValueError:
-        return None, json_error("Ссылка недействительна или истекла", 401)
-    if not parsed.user:
-        return None, json_error("Ссылка недействительна или истекла", 401)
-    telegram_id = int(parsed.user.id)
-    denied = await _if_blocked(telegram_id)
-    if denied:
         return None, denied
     return telegram_id, None
 
@@ -429,10 +400,6 @@ async def api_connect_event(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-
-
-
-
 async def webapp_story(_request: web.Request) -> web.FileResponse:
     raise web.HTTPGone()
 
@@ -582,6 +549,10 @@ def balance_runway(local: dict | None, raw_devices: list[dict], balance_rub: int
             if billed and not (local or {}).get("trial_waiting_connection"):
                 paid.append(_hours_until(billed + timedelta(hours=24)))
         hours_left = hours_money + (min(paid) if paid else 0)
+        week_end = parse_dt((local or {}).get("trial_until"))
+        if week_end and week_end > datetime.now(timezone.utc):
+            # The free week: its hours first, then the money (the billing marks no day past the week's end).
+            hours_left = max(hours_left, _hours_until(week_end) + hours_money)
     else:
         hours_left = int(balance_rub) * 24 // price
     hours_left = max(0, int(hours_left))
@@ -831,7 +802,6 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             },
             "brand_name": settings.brand_name,
             "balance_enabled": True,
-            "promo_enabled": settings.promo_enabled,
             "notification_settings_available": bool((local or {}).get("has_paid_topup")),
             "quiet_notifications": bool((local or {}).get("quiet_notifications")),
             "trial_available": trial_is_available(local),
@@ -839,6 +809,7 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             "trial_days": gift[0],
             "trial_rub": gift[1],
             "trial_waiting_connection": bool((local or {}).get("trial_waiting_connection")),
+            "trial_week": trial_week_view(local),
             "trial_notice": _trial_notice(
                 local,
                 gift=gift,
@@ -1043,24 +1014,23 @@ async def _api_trial_locked(request: web.Request) -> web.Response:
     if not trial_is_available(local):
         return json_error("Сейчас нельзя попробовать бесплатно")
     try:
-        from app import gift_test
-        days = await gift_test.gift_days(telegram_id, local)
-        amount = await gift_test.gift_rub(telegram_id, local)
-        after = await db.claim_trial_balance(telegram_id, amount)
-        if after is None:
+        from app import trial_week
+        row = await trial_week.claim(telegram_id, local, source="user")
+        if row is None:
             return json_error("Вы уже пробовали бесплатно")
-        await gift_test.mark_granted(telegram_id)
-        await db.log_billing_event(
-            telegram_id,
-            "trial",
-            source="user",
-            amount=amount,
-            balance_after=after,
-            note=f"Триал {days} дн.",
-        )
     except RemnawaveError as exc:
         return json_error(str(exc), 502)
-    return web.json_response({"ok": True, "balance_rub": after, "trial_waiting_connection": not bool(local.get("first_online_at"))})
+    if row.get("trial_until") is not None:
+        # Already online before: the week runs from now, so the devices go on without a charge at once.
+        try:
+            from app.balance import sync_user_billing
+            await sync_user_billing(request.app["rw"], telegram_id, source="user")
+        except Exception:
+            logging.getLogger(__name__).warning("Пробная неделя: устройства не синхронизировались", exc_info=True)
+    week = trial_week.view(await db.get_user(telegram_id))
+    return web.json_response({"ok": True, "balance_rub": int(row.get("balance_rub") or 0),
+                              "trial_waiting_connection": bool(row.get("trial_waiting_connection")),
+                              "trial_week": week})
 
 
 async def api_browser_link(request: web.Request) -> web.Response:
@@ -1171,39 +1141,9 @@ async def api_invoice(request: web.Request) -> web.Response:
     return json_error("Неизвестный способ оплаты")
 
 
-async def api_promo(request: web.Request) -> web.Response:
-    denied = await _if_down()
-    if denied:
-        return denied
-    settings = get_settings()
-    if not settings.promo_enabled:
-        return json_error("Промокоды выключены")
-    telegram_id, denied = await _require_tg(request)
-    if denied:
-        return denied
-    body = await request.json()
-    code = str(body.get("code") or "").strip().upper()
-    try:
-        result = await db.redeem_promo_code(telegram_id, code)
-    except ValueError as exc:
-        return json_error(str(exc))
-    from app.balance import sync_user_billing
-    try:
-        async with runtime.panel_cron_lock():
-            await sync_user_billing(request.app["rw"], telegram_id, request.app.get("bot"), source="promo")
-        local = await db.get_user(telegram_id)
-        if local:
-            result['balance_rub'] = int(local.get('balance_rub') or 0)
-    except Exception:
-        logger.exception("Promo credited, the billing loop turns devices back on within minutes: %s",telegram_id)
-    return web.json_response({"ok": True, **result})
-
-
-
-
 # ---------- «Подарить другу» ----------
 async def _sync_after_gift(request: web.Request, telegram_id: int, source: str) -> int | None:
-    """Balance went up or down: turn devices on or off now, like a promo code does."""
+    """Balance went up or down: turn devices on or off now."""
     try:
         async with runtime.panel_cron_lock():
             await sync_user_billing(request.app["rw"], telegram_id, request.app.get("bot"), source=source)
@@ -2073,7 +2013,11 @@ async def body_limit_middleware(request: web.Request, handler):
         return json_error("Слишком большой запрос", 413)
     if limit != request.client_max_size:
         request = request.clone(client_max_size=limit)
-    return await handler(request)
+    try:
+        return await handler(request)
+    except json.JSONDecodeError:
+        # A malformed body is the client's mistake, not a server error.
+        return json_error("Некорректный JSON", 400)
 
 
 def build_web_app() -> web.Application:
@@ -2116,7 +2060,6 @@ def build_web_app() -> web.Application:
         app.router.add_post("/api/case/open", api_case_open)
         app.router.add_post("/api/case/skin", api_case_skin)
         app.router.add_post("/api/case/gift-seen", api_case_gift_seen)
-        app.router.add_post("/api/promo", api_promo)
         app.router.add_post("/api/devices", api_add_device)
         app.router.add_post("/api/devices/{device_id}/check", api_check_connection)
         app.router.add_post("/api/devices/{device_id}/reissue", api_reissue_device)
@@ -2169,44 +2112,3 @@ async def start_http(bot: Bot, rw: RemnawaveClient, rp: CISPayClient | None) -> 
     return runner
 
 
-async def start_tunnel(port: int) -> str:
-    import asyncio
-
-    from app import runtime
-
-    proc = await asyncio.create_subprocess_exec(
-        "cloudflared",
-        "tunnel",
-        "--url",
-        f"http://127.0.0.1:{port}",
-        "--protocol",
-        "http2",
-        "--no-autoupdate",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    runtime.tunnel_proc = proc
-    pattern = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
-    assert proc.stdout
-    url = ""
-
-    async def drain() -> None:
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                logger.warning("cloudflared закрыл поток логов")
-                break
-            logger.info("cloudflared: %s", line.decode("utf-8", "replace").strip())
-
-    while True:
-        line = await proc.stdout.readline()
-        if not line:
-            raise RuntimeError("cloudflared завершился без URL")
-        text = line.decode("utf-8", "replace")
-        logger.info("cloudflared: %s", text.strip())
-        match = pattern.search(text)
-        if match:
-            url = match.group(0)
-            break
-    asyncio.create_task(drain(), name="cloudflared-drain")
-    return url

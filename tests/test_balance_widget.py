@@ -14,7 +14,7 @@ from app import widgets
 
 
 def settings(**kw):
-    base = dict(brand_name='Лягушка <VPN>', vpn_day_price_rub=5, webapp_public_url='', admin_id_set={1},
+    base = dict(brand_name='Лягушка <VPN>', vpn_day_price_rub=5, widgets_enabled=True, webapp_public_url='', admin_id_set={1},
                 referral_program_enabled=True, referral_reward_rub=50, referral_invitee_reward_rub=30)
     base.update(kw)
     return SimpleNamespace(**base)

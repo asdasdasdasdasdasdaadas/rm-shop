@@ -53,6 +53,7 @@ class BalanceWarningStagesTest(unittest.IsolatedAsyncioTestCase):
             bot_started_at TEXT, first_online_at TEXT, bot_blocked_at TEXT, blocked_at TEXT, billing_paused_at TEXT,
             balance_rub INTEGER, has_paid_topup BOOLEAN);
             INSERT INTO users VALUES (1, NULL, NULL, 'start', 'online', NULL, NULL, NULL, 18, TRUE);
+            ALTER TABLE users ADD COLUMN trial_until TEXT;
             CREATE TABLE devices (telegram_id INTEGER, kind TEXT);
             INSERT INTO devices VALUES (1, 'phone');
             CREATE TABLE message_log (telegram_id INTEGER, kind TEXT, status TEXT, created_at TEXT);""")

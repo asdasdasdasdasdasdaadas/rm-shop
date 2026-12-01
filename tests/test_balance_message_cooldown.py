@@ -11,12 +11,14 @@ from app import balance, db, nudge
 class BalanceMessageCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_shared_claim_and_failed_messages_do_not_suppress(self):
         conn=sqlite3.connect(':memory:')
+        conn.create_function('NOW',0,lambda:'2026-09-21 12:00:00')  # the free week's «trial_until > NOW()»
         self.addCleanup(conn.close)
         conn.executescript('''
             CREATE TABLE users (telegram_id INTEGER,low_balance_notified_at TEXT,bot_started_at TEXT,
                 bot_blocked_at TEXT,blocked_at TEXT,billing_paused_at TEXT);
             CREATE TABLE message_log (telegram_id INTEGER,status TEXT,kind TEXT,created_at TEXT);
             INSERT INTO users VALUES (1,NULL,'2026-09-01',NULL,NULL,NULL);
+            ALTER TABLE users ADD COLUMN trial_until TEXT;
         ''')
         async def fetchrow(sql,*args):
             sql=sql.replace("timezone('utc', now()) - INTERVAL '24 hours'", "'2026-09-20 12:00:00'")

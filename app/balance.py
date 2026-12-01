@@ -25,7 +25,6 @@ from app.remnawave import (
 )
 from app.trust import collect_due_trusts
 from app.notices import notice_text
-from app.keyboards import payment_nudge_keyboard
 from app.reminder_tracking import send_reminder
 from app.texts import rub_text
 from app.tg_err import fail_extra
@@ -77,7 +76,8 @@ async def _notify_empty(bot: Bot | None, tg_id: int, price: int, warned: set[int
     if await db.claim_low_balance_notice(tg_id):
         from app.autopay import offer_ok
         from app.balance_notifications import balance_keyboard, with_autopay
-        body = notice_text("low_balance", price=rub_text(price))
+        from app import trial_week
+        body = await trial_week.ended_text(tg_id) or notice_text("low_balance", price=rub_text(price))
         from app.trust import promise_available
         promise = await promise_available(tg_id)
         browser = await _offer_browser(tg_id)
@@ -111,6 +111,7 @@ async def _notify_empty(bot: Bot | None, tg_id: int, price: int, warned: set[int
 
 
 GRACE_NOTE = "Подписка: VPN не выключился, сутки без списания"
+TRIAL_NOTE = "Пробная неделя, сутки без списания"
 
 
 async def _subscription_grace(tg_id: int) -> bool:
@@ -586,10 +587,12 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
         extend_pay: list[dict] = []
         disable: list[dict] = []
         extend_grace: list[dict] = []
+        extend_trial: list[dict] = []
         for ext, dis, user_paused, kept in decided:
             extend_grace.extend(kept)
             if user_paused:
-                extend_free.extend(ext)
+                for item in ext:
+                    (extend_trial if item.get("trial") and not paused and not item.get("admin_paused") else extend_free).append(item)
             else:
                 extend_pay.extend(ext)
             # An already disabled device the money does not cover stays off, without a second «баланс кончился».
@@ -603,7 +606,12 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
         extended_grace, _ = await _commit_extends(
             rw, extend_grace, price=price, paused=True, source="cron", chunk=chunk, note=GRACE_NOTE
         )
-        extended = extended_free + extended_pay + extended_grace
+        extended_trial, _ = await _commit_extends(
+            rw, extend_trial, price=price, paused=True, source="cron", chunk=chunk, note=TRIAL_NOTE
+        )
+        extended = extended_free + extended_pay + extended_grace + extended_trial
+        if extended_trial:
+            await db.clamp_trial_billing()
         if debts:
             from app import debt_day
             for tg_id, lend in debts:
@@ -658,14 +666,19 @@ RUNWAY_SLACK = timedelta(hours=12)
 
 
 def runway_expire(last_billed_at: datetime, balance: int, devices: int, price: int,
-                  lease: datetime) -> datetime:
+                  lease: datetime, trial_until: datetime | None = None) -> datetime:
     """When the device's access really ends: the paid day, plus the whole days the balance covers for all the
     owner's devices, rounded up to noon UTC like the lease (the panel may keep only the date). Never before
     the short lease, which still covers a late billing run."""
     if last_billed_at.tzinfo is None:
         last_billed_at = last_billed_at.replace(tzinfo=timezone.utc)
     days = max(0, int(balance or 0)) // (max(1, int(price)) * max(1, int(devices or 1)))
-    end = last_billed_at + timedelta(days=1 + days)
+    start = last_billed_at + timedelta(days=1)
+    if trial_until is not None:
+        if trial_until.tzinfo is None:
+            trial_until = trial_until.replace(tzinfo=timezone.utc)
+        start = max(start, trial_until)
+    end = start + timedelta(days=days)
     at_noon = end.replace(hour=12, minute=0, second=0, microsecond=0)
     if at_noon < end:
         at_noon += timedelta(days=1)
@@ -679,7 +692,8 @@ def runway_targets(rows: list[dict], price: int, lease: datetime) -> dict[dateti
     now covers (a new device, money taken off). A device on the plain lease is left to the keepalive."""
     out: dict[datetime, list[dict]] = defaultdict(list)
     for row in rows:
-        target = runway_expire(row["last_billed_at"], row["balance_rub"], row["devices"], price, lease)
+        target = runway_expire(row["last_billed_at"], row["balance_rub"], row["devices"], price, lease,
+                               row.get("trial_until"))
         stored = row.get("expire_at")
         if stored is not None and stored.tzinfo is None:
             stored = stored.replace(tzinfo=timezone.utc)
@@ -740,7 +754,10 @@ async def sync_user_billing(
     if await db.user_is_blocked(telegram_id):
         return result
     price = max(1, settings.vpn_day_price_rub)
-    paused = bool(await db.flag_on("billing_paused") or await db.user_billing_paused(telegram_id))
+    admin_paused = bool(await db.flag_on("billing_paused") or await db.user_billing_paused(telegram_id))
+    trial = not admin_paused and await db.user_trial_on(telegram_id)
+    paused = admin_paused or trial
+    note = TRIAL_NOTE if trial else "Пауза тарификации, сутки без списания"
     warned: set[int] = set()
     for item in await db.list_devices(telegram_id):
         if not item.get("remnawave_id"):
@@ -760,7 +777,7 @@ async def sync_user_billing(
             "title": item.get("title") or "",
         }
         if paused or not _billed_recently(item.get("last_billed_at"), item.get("last_billed_on")):
-            status = await _bill_due_device(rw, bot, row, price, paused, warned, source=source)
+            status = await _bill_due_device(rw, bot, row, price, paused, warned, source=source, pause_note=note)
             if status == "extended":
                 result["extended"] += 1
             elif status == "disabled":
@@ -801,6 +818,8 @@ async def sync_user_billing(
         except RemnawaveError:
             logger.exception("Не удалось включить устройство %s после правки баланса", item["id"])
             result["disabled"] += 1
+    if trial:
+        await db.clamp_trial_billing(telegram_id)
     try:
         await sync_runway_expiry(rw, telegram_id)
     except Exception:

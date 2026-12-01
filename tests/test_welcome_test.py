@@ -57,9 +57,9 @@ class CardTest(unittest.IsolatedAsyncioTestCase):
         self.kv.assert_awaited_once_with(welcome.CARD_FILE_KV, "big")   # the upload is reused next time
 
     async def test_a_cached_banner_is_sent_by_id_and_the_credited_gift_is_named(self):
-        m = await self.intro("card", cached="cached-id", granted=18)
+        m = await self.intro("card", cached="cached-id", granted=0)
         self.assertEqual(m.answer_photo.call_args.args[0], "cached-id")
-        self.assertIn("Подарок уже на балансе", m.answer_photo.call_args.kwargs["caption"])
+        self.assertIn("3 дня бесплатно — начнутся с первого подключения", m.answer_photo.call_args.kwargs["caption"])
         self.kv.assert_not_awaited()
 
     async def test_the_other_group_and_no_test_keep_the_usual_welcome(self):

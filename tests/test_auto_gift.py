@@ -46,15 +46,18 @@ class AutoGiftTest(unittest.IsolatedAsyncioTestCase):
         for uid, arm in arms.items():
             user = await db.get_user(uid)
             if arm == 'auto':
-                self.assertEqual(given[uid], 18)
+                # The free week, not money: nothing on the balance, the days wait for the first connection.
+                self.assertEqual(given[uid], 0)
                 self.assertTrue(user['trial_used'] and user['trial_waiting_connection'])
+                self.assertEqual(user['trial_week_days'], 3)
+                self.assertIsNone(user['trial_until'])
             else:
                 self.assertIsNone(given[uid])
                 self.assertFalse(user['trial_used'])
         # Once only, and the group never changes.
         auto_uid = next(u for u, a in arms.items() if a == 'auto')
         self.assertIsNone(await auto_gift.grant_if_auto(auto_uid))
-        self.assertEqual(int((await db.get_user(auto_uid))['balance_rub']), 18)
+        self.assertEqual(int((await db.get_user(auto_uid))['balance_rub']), 0)
         self.assertIsNone(await auto_gift.grant_if_auto(900))
         self.assertIsNone(await self.pool.fetchval("SELECT arm FROM auto_gift_arms WHERE telegram_id=900"))
         await self.pool.execute("UPDATE users SET first_online_at=NOW() WHERE telegram_id=$1", auto_uid)

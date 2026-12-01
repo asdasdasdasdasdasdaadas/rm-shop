@@ -121,7 +121,6 @@ async def main() -> None:
     _warn_deploy(settings)
     await db.init_db()
     await load_shop_overlay()
-    await db.migrate_legacy_promo_codes()
     rw = RemnawaveClient()
     runtime.rw = rw
     from app.cispay import CISPayClient
@@ -238,6 +237,8 @@ async def main() -> None:
         store_task = asyncio.create_task(store_check_loop(), name="store-check")
         from app.leads import snapshot_loop as leads_loop
         leads_task = asyncio.create_task(leads_loop(), name="lead-scores")
+        from app.trial_week import loop as trial_week_loop
+        trial_week_task = asyncio.create_task(trial_week_loop(bot), name="trial-week")
         try:
             await dp.start_polling(
                 bot,
@@ -265,6 +266,7 @@ async def main() -> None:
             isp_task.cancel()
             store_task.cancel()
             leads_task.cancel()
+            trial_week_task.cancel()
             cleanup_task.cancel()
             friend_nft_task.cancel()
     finally:

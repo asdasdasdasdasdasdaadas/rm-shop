@@ -25,7 +25,7 @@ for (const key of new Set([...goTargets, ...goCalls])) assert.ok(screens.has(key
 const acts = [...js.matchAll(/data-act="(\w+)"/g)].map((m) => m[1]);
 for (const act of new Set(acts)) assert.ok(actions.has(act), `action "${act}" exists`);
 
-for (const key of ['home', 'topup', 'method', 'wait', 'wiz1', 'wiz2', 'wiz3', 'device', 'feedback', 'friends', 'history', 'support', 'faq', 'settings', 'promo', 'promise', 'gift', 'login']) {
+for (const key of ['home', 'topup', 'method', 'wait', 'wiz1', 'wiz2', 'wiz3', 'device', 'friends', 'history', 'support', 'faq', 'settings', 'promise', 'gift', 'login']) {
   assert.ok(screens.has(key), `screen "${key}" is defined`);
 }
 

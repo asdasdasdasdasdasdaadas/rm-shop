@@ -40,7 +40,6 @@ class OnboardingTest(unittest.IsolatedAsyncioTestCase):
         self.db.accept_legal_after_notice.assert_not_awaited()
         self.db.accept_legal.assert_not_awaited()
         self.db.claim_trial_balance.assert_not_called()
-        self.db.mark_trial_used.assert_not_called()
 
     async def test_repeat_start_opens_profile_without_legal_gate(self):
         self.db.claim_welcome_intro.return_value = False

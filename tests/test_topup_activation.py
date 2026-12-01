@@ -26,7 +26,7 @@ class TopupActivationTest(unittest.IsolatedAsyncioTestCase):
                 stack.enter_context(patch.object(module, 'get_settings', return_value=settings))
             stack.enter_context(patch.object(runtime, 'panel_cron_lock', return_value=lock))
             values = {'get_user': {'has_paid_topup': True}, 'list_devices': [device],
-                      'user_is_blocked': False, 'flag_on': False, 'user_billing_paused': False,
+                      'user_is_blocked': False, 'flag_on': False, 'user_billing_paused': False, 'user_trial_on': False,
                       'claim_payment_effects': True, 'finish_payment_effects': None, 'mark_paid_topup': None, 'log_billing_event': None, 'mark_devices_billed': None}
             for name, value in values.items():
                 stack.enter_context(patch.object(db, name, AsyncMock(return_value=value)))
