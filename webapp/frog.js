@@ -170,7 +170,7 @@
   const raf = () => new Promise((r) => requestAnimationFrame(r));
   // how many 60 Hz frames went by since `last` (1 at 60 Hz, ~0.43 at 140 Hz): motion keeps its speed on any screen
   const frames = (last, now = performance.now()) => Math.min(3, Math.max(0, (now - last) / (1000 / 60)));
-  const lib = () => window.lottie ? Promise.resolve(window.lottie) : new Promise((ok) => { const s = document.createElement("script"); s.src = "/icons/lottie-light.min.js"; s.onload = () => ok(window.lottie); document.head.appendChild(s); });
+  const lib = () => window.lottie ? Promise.resolve(window.lottie) : new Promise((ok) => { const s = document.createElement("script"); s.src = "/icons/lottie-light.min.js?v=5.12.2"; s.onload = () => ok(window.lottie); document.head.appendChild(s); });
   const add = (st, cls, html = "") => { const e = document.createElement("div"); e.className = cls; e.innerHTML = html; st.layer.appendChild(e); return e; };
   const at = (e, x, y, extra = "") => { e.style.transform = `translate(${x}px,${y}px) ${extra}`; };
 

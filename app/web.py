@@ -51,6 +51,7 @@ from app.remnawave import (
 )
 from app.cispay import CISPayClient, CISPayError, resolve_payment_method
 from app.sync import fetch_panel
+from app import webassets
 from app.notices import notice_text
 from app.texts import days_text, minutes_text, rub_text
 from app.balance import sync_user_billing
@@ -119,11 +120,37 @@ def _device_as_panel(item: dict) -> dict:
     }
 
 
-async def _avatar_url(bot: Bot, telegram_id: int) -> str:
-    now = time.monotonic()
-    hit = _photo_cache.get(telegram_id)
-    if hit and now - hit[0] < _PHOTO_TTL:
-        return hit[1]
+# The cabinet does not wait on Telegram or the panel longer than this: what is not back by then finishes in the
+# background and shows on the next /api/me (the cabinet asks again every 15 s while it is open).
+_OUTSIDE_BUDGET = 0.8
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _background(coro, name: str = "") -> asyncio.Task:
+    """A task that outlives the request (kept referenced until it ends; its error only goes to the debug log)."""
+    task = asyncio.ensure_future(coro)
+    if name:
+        task.set_name(name)
+    _background_tasks.add(task)
+
+    def done(t: asyncio.Task) -> None:
+        _background_tasks.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.debug("Фоновая задача %s", name or t.get_name(), exc_info=t.exception())
+
+    task.add_done_callback(done)
+    return task
+
+
+async def _within(task: asyncio.Task, default, budget: float | None = None):
+    """The task's result if it is ready within the budget, else the default (the task goes on)."""
+    done, _pending = await asyncio.wait({task}, timeout=_OUTSIDE_BUDGET if budget is None else budget)
+    if task in done and not task.cancelled() and task.exception() is None:
+        return task.result()
+    return default
+
+
+async def _fetch_avatar(bot: Bot, telegram_id: int) -> str:
     photo = ""
     try:
         photos = await bot.get_user_profile_photos(telegram_id, limit=1)
@@ -132,8 +159,26 @@ async def _avatar_url(bot: Bot, telegram_id: int) -> str:
             photo = f"/api/avatar?uid={telegram_id}&f={file_id}"
     except Exception:
         photo = ""
-    _photo_cache[telegram_id] = (now, photo)
+    _photo_cache[telegram_id] = (time.monotonic(), photo)
     return photo
+
+
+_avatar_inflight: dict[int, asyncio.Task] = {}
+
+
+async def _avatar_url(bot: Bot, telegram_id: int) -> str:
+    """The profile photo. An old one is shown while the new one is asked; a first one is waited for a moment only."""
+    hit = _photo_cache.get(telegram_id)
+    if hit and time.monotonic() - hit[0] < _PHOTO_TTL:
+        return hit[1]
+    task = _avatar_inflight.get(telegram_id)
+    if task is None or task.done():
+        task = _background(_fetch_avatar(bot, telegram_id), f"avatar-{telegram_id}")
+        _avatar_inflight[telegram_id] = task
+        task.add_done_callback(lambda _t: _avatar_inflight.pop(telegram_id, None))
+    if hit:
+        return hit[1]
+    return await _within(task, "")
 
 
 
@@ -236,8 +281,9 @@ _NO_STORE = {
 }
 
 
-async def index(_request: web.Request) -> web.FileResponse:
-    return web.FileResponse(WEBAPP_DIR / "index.html", headers=_NO_STORE)
+async def index(request: web.Request) -> web.Response:
+    # Never cached itself; it links cab.js/cab.css by the hash of their content (app/webassets.py).
+    return webassets.page(request, "index.html")
 
 
 async def webapp_qrcode(_request: web.Request) -> web.FileResponse:
@@ -304,8 +350,9 @@ async def _connect_found_at(telegram_id: int, now: datetime | None = None) -> st
     return raw
 
 
-async def webapp_connect(_request: web.Request) -> web.FileResponse:
-    return web.FileResponse(WEBAPP_DIR / "connect.html", headers=_CONNECT_HEADERS)
+async def webapp_connect(request: web.Request) -> web.Response:
+    # The page holds no key (it comes in the fragment and goes in a header); its cab.css is the cabinet's cached one.
+    return webassets.page(request, "connect.html", _CONNECT_HEADERS)
 
 
 def _connect_url(request: web.Request, telegram_id: int, device_id: int, app: str = "") -> str:
@@ -656,16 +703,33 @@ async def api_me(request: web.Request) -> web.Response:
         await db.upsert_user(telegram_id, tg_user.username, tg_user.first_name,
                              entry="app", payload=getattr(parsed, "start_param", None) or "")
     await db.accept_legal_after_notice(telegram_id)
-    from app.legal_notice import hide_legal_messages
+    _hide_legal_later(bot, telegram_id)
     # Telegram and CISPay calls that do not depend on each other run alongside the panel and database work.
-    side = asyncio.gather(_quietly(hide_legal_messages(bot, telegram_id), "legal"),
-                          _avatar_url(bot, telegram_id),
-                          _autopay_view(telegram_id, request.app.get("rp")))
+    side = asyncio.gather(_avatar_url(bot, telegram_id), _autopay_view(telegram_id, request.app.get("rp")))
     try:
         return await _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side)
     finally:
         if not side.done():
             side.cancel()
+
+
+_legal_inflight: set[int] = set()
+
+
+def _hide_legal_later(bot: Bot, telegram_id: int) -> None:
+    """The legal footers under old bot messages are edited away in the background: the cabinet does not wait on it."""
+    if telegram_id in _legal_inflight:
+        return
+    from app.legal_notice import hide_legal_messages
+    _legal_inflight.add(telegram_id)
+
+    async def run() -> None:
+        try:
+            await _quietly(hide_legal_messages(bot, telegram_id), "legal")
+        finally:
+            _legal_inflight.discard(telegram_id)
+
+    _background(run(), f"legal-{telegram_id}")
 
 
 async def _quietly(coro, what: str):
@@ -681,9 +745,12 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
     await _note_cabinet(telegram_id)
     await fetch_panel(rw, telegram_id, local=local, allow_stale=True)
     raw_devices = await db.list_devices(telegram_id)
-    if local and not local.get("first_online_at") and await _check_first_connection(rw, telegram_id, raw_devices):
-        local = await db.get_user(telegram_id)
-        raw_devices = await db.list_devices(telegram_id)
+    if local and not local.get("first_online_at"):
+        # Not connected yet: the panel is asked right away, but waited for only briefly (it finishes in the background).
+        check = _background(_check_first_connection(rw, telegram_id, raw_devices), f"first-online-{telegram_id}")
+        if await _within(check, False):
+            local = await db.get_user(telegram_id)
+            raw_devices = await db.list_devices(telegram_id)
 
     balance_rub = int((local or {}).get("balance_rub") or 0) if local else 0
     devices = []
@@ -711,15 +778,28 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             }
         )
 
-    _hidden, photo, ap_view = await side
+    photo, ap_view = await side
 
     name = " ".join(x for x in [tg_user.first_name, tg_user.last_name] if x) if tg_user else ""
     username = f"@{tg_user.username}" if tg_user and tg_user.username else ""
     if not username and local and local.get("username"):
         nick = str(local["username"])
         username = nick if nick.startswith("@") else f"@{nick}"
-    trust = await trust_info(
-        telegram_id, local, sum(1 for d in devices if d.get("kind") != "router")
+    # Reads that do not depend on each other go to the base together.
+    (trust, wallet, refs, friends, from_events, nft_view, found_at, return_offer, browser_login, cases, install_ab,
+     frog) = await asyncio.gather(
+        trust_info(telegram_id, local, sum(1 for d in devices if d.get("kind") != "router")),
+        db.referral_wallet(telegram_id),
+        db.referral_stats(telegram_id),
+        db.list_referred_friends(telegram_id),
+        db.referral_credit_sum(telegram_id),
+        friend_nft.user_view(telegram_id),
+        _connect_found_at(telegram_id),
+        _return_offer(telegram_id, local),
+        db.has_cabinet_session(telegram_id),
+        _cases_view(telegram_id),
+        _install_arm(telegram_id, bool(devices)),
+        _frog_view(telegram_id),
     )
     billable_raw = [item for item in raw_devices if not _is_router_device(item)]
     days_left, hours_left = balance_runway(local, raw_devices, balance_rub)
@@ -733,11 +813,7 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
     if router_expire is not None and getattr(router_expire, "tzinfo", None) is None:
         router_expire = router_expire.replace(tzinfo=timezone.utc)
     router_active = bool(router_expire and router_expire > datetime.now(timezone.utc))
-    wallet = await db.referral_wallet(telegram_id)
-    refs = await db.referral_stats(telegram_id)
-    friends = await db.list_referred_friends(telegram_id)
     ref_view = referral_payout_public(wallet)
-    from_events = await db.referral_credit_sum(telegram_id)
     earned = max(int(ref_view.get("referral_earned") or 0), from_events)
     if earned > int(ref_view.get("referral_earned") or 0):
         await db.ensure_referral_earned(telegram_id, earned)
@@ -802,11 +878,11 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
                 if settings.referral_program_enabled and not (local or {}).get("referral_invitee_bonus_at") else 0
             ),
             "referred": bool((local or {}).get("referred_by")),
-            "friend_nft": await friend_nft.user_view(telegram_id),
+            "friend_nft": nft_view,
             **ref_view,
             "has_paid_topup": bool((local or {}).get("has_paid_topup")),
-            "connect_found_at": await _connect_found_at(telegram_id),
-            "first_bonus": first_bonus.offer(local, balance_rub=balance_rub, hours_left=hours_left) or await _return_offer(telegram_id, local),
+            "connect_found_at": found_at,
+            "first_bonus": first_bonus.offer(local, balance_rub=balance_rub, hours_left=hours_left) or return_offer,
             "first_online_at": (
                 local.get("first_online_at").isoformat()
                 if local and local.get("first_online_at") and hasattr(local.get("first_online_at"), "isoformat")
@@ -814,7 +890,7 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             ),
             "story_reward_enabled": False,
             # «Кабинет есть и в браузере»: shown in Telegram until the person logs in on a computer once.
-            "browser_login": await db.has_cabinet_session(telegram_id),
+            "browser_login": browser_login,
             "cabinet_site_url": site_url(),
             "legal": {
                 "offer": settings.legal_offer_url,
@@ -845,13 +921,16 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             "trust": trust,
             "autopay": ap_view,
             "plus": _plus_view(ap_view),
-            "cases": await _cases_view(telegram_id),
+            "cases": cases,
             "faq": faq_items(),
             "vpn_apps": public_vpn_apps(),
             "first_device_thanks_pending": bool((local or {}).get("first_device_thanks_pending")),
-            "install_ab": await _install_arm(telegram_id, bool(devices)),
-            "frog": await _frog_view(telegram_id),
-        }
+            "install_ab": install_ab,
+            "frog": frog,
+            # The cabinet's script version now (app/webassets.py): an open cabinet on an older one reloads itself.
+            "build": webassets.version("static", "cab.js"),
+        },
+        headers=webassets.NO_STORE,
     )
 
 
@@ -1784,11 +1863,15 @@ async def _notify_payment_failed(bot: Bot, order: dict, event: dict) -> None:
 
 async def _autopay_view(telegram_id: int, rp=None) -> dict | None:
     from app import autopay
-    try:
-        # «Ждём оплату»: the first payment is fetched from CISPay right away, not only by its webhook.
-        await autopay.check_now(rp, telegram_id)
-    except Exception:
-        logger.warning("Autopay check failed for %s", telegram_id, exc_info=True)
+
+    async def check() -> None:
+        try:
+            # «Ждём оплату»: the first payment is fetched from CISPay right away, not only by its webhook.
+            await autopay.check_now(rp, telegram_id)
+        except Exception:
+            logger.warning("Autopay check failed for %s", telegram_id, exc_info=True)
+
+    await _within(_background(check(), f"autopay-{telegram_id}"), None)
     try:
         return await autopay.public(telegram_id)
     except Exception:
@@ -1996,7 +2079,8 @@ async def body_limit_middleware(request: web.Request, handler):
 def build_web_app() -> web.Application:
     settings = get_settings()
     from app.activity import admin_activity_middleware
-    app = web.Application(client_max_size=BODY_LIMIT_ADMIN, middlewares=[body_limit_middleware, admin_activity_middleware])
+    app = web.Application(client_max_size=BODY_LIMIT_ADMIN, middlewares=[body_limit_middleware, admin_activity_middleware,
+                                                                         webassets.cache_middleware])
     app.router.add_get("/health", health)
     app.router.add_post("/webhooks/cispay", cispay_webhook)
     app.router.add_get("/webhooks/node-logs/watch", node_logs_watch)
@@ -2060,6 +2144,7 @@ def build_web_app() -> web.Application:
         app.router.add_post("/api/gifts/{code}/return", api_gift_return)
         app.router.add_post("/api/gifts/{code}/share", api_gift_share)
         app.router.add_post("/api/gifts/{code}/thanks", api_gift_thanks)
+        app.router.add_get(r"/static/{name:[\w.-]+\.(?:js|css)}", webassets.static_text)
         app.router.add_static("/static", WEBAPP_DIR)
         mount_android(app)
     else:

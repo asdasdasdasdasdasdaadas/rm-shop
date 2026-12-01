@@ -50,6 +50,7 @@
 
   // ---------- web cabinet token ----------
   const LK = "way_lk_token";
+  const SNAP = "cab_me_v1";   // the last /api/me without keys (see «the last cabinet» below)
   function writeCookie(t) {
     call(() => { document.cookie = t ? `${LK}=${encodeURIComponent(t)}; Max-Age=34560000; Path=/; SameSite=Lax` : `${LK}=; Max-Age=0; Path=/`; });
   }
@@ -71,6 +72,7 @@
   }
   let lkToken = readToken();
   function saveToken(t) {
+    if (String(t || "").trim() !== lkToken) call(() => localStorage.removeItem(SNAP));   // another login: not their cabinet
     lkToken = String(t || "").trim();
     call(() => (lkToken ? localStorage.setItem(LK, lkToken) : localStorage.removeItem(LK)));
     writeCookie(lkToken);
@@ -3846,6 +3848,8 @@
     if (a.classList.contains("dim") || a.disabled) return;
     if (a.dataset.go) { haptic(); go(a.dataset.go, a.dataset.amount ? { amount: Number(a.dataset.amount) } : {}); return; }
     const f = ACT[a.dataset.act];
+    // Drawn from the kept copy: the action runs once the fresh data is here (it has the keys and payment links).
+    if (f && me && me.__cached) { fresh().then((ok) => { if (ok) f(a); }); return; }
     if (f) f(a);
   });
   call(() => tg.BackButton.onClick(back));
@@ -3859,12 +3863,56 @@
   let entryDone = false;
   let quickSupport = false;
   function onboardDone() { return store.get("onboard") === "1"; }
+  // ---------- the last cabinet, shown at once ----------
+  // Opening draws the cabinet from the last /api/me kept here, and the fresh one replaces it a moment later.
+  // Kept without keys, connect links and payment links: whatever needs them waits for the fresh data (fresh()).
+  const SNAP_DAYS = 7;
+  const SECRET = /^(subscription_url|connect_url|pay_url)$|token/i;
+  function snapOwner() {
+    const u = call(() => tg.initDataUnsafe.user.id);
+    if (u) return `tg:${u}`;
+    if (!lkToken) return "";
+    let h = 2166136261;
+    for (let i = 0; i < lkToken.length; i++) { h ^= lkToken.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `lk:${(h >>> 0).toString(36)}`;
+  }
+  const strip = (v) => Array.isArray(v) ? v.map(strip) : v && typeof v === "object"
+    ? Object.fromEntries(Object.entries(v).filter(([k]) => !SECRET.test(k)).map(([k, x]) => [k, strip(x)])) : v;
+  function snapSave(data) {
+    const owner = snapOwner();
+    if (!owner || !data || !data.user) return;
+    call(() => localStorage.setItem(SNAP, JSON.stringify({ owner, at: Date.now(), me: strip(data) })));
+  }
+  function snapLoad() {
+    const s = call(() => JSON.parse(localStorage.getItem(SNAP) || "null"));
+    if (!s || !s.me || !s.owner || s.owner !== snapOwner() || !(Date.now() - s.at < SNAP_DAYS * 864e5)) return null;
+    return Object.assign(s.me, { __cached: true });
+  }
+  let freshWait = null;
+  // Actions that need the real data (keys, payments) wait for it; without it they say so instead of guessing.
+  async function fresh() {
+    if (!me || !me.__cached) return true;
+    await Promise.race([freshWait, new Promise((ok) => setTimeout(ok, 8000))]).catch(() => {});
+    if (me && !me.__cached) return true;
+    toast("Нет связи с сервером. Попробуйте ещё раз");
+    return false;
+  }
+  // The server's cab.js differs from the one running (a deploy): reload the next time the cabinet comes back on screen.
+  const myBuild = call(() => new URL(document.currentScript.src).searchParams.get("v")) || "";
+  let newBuild = false;
+  function reloadIfNew() {
+    if (!newBuild || sheetEl || (cur && !["home", "boot", "fail"].includes(cur.key))) return false;
+    location.reload();
+    return true;
+  }
   async function load(quiet) {
     if (!inTelegram() && !lkToken) { go("login", {}, "x"); return; }
     const seq = ++loadSeq;
     const data = await api("/api/me");
     if (seq !== loadSeq) return;
-    if (data.maintenance || data.blocked) { me = null; go("maint", { notice: data.notice, blocked: data.blocked }, "x"); return; }
+    if (data.maintenance || data.blocked) { me = null; call(() => localStorage.removeItem(SNAP)); go("maint", { notice: data.notice, blocked: data.blocked }, "x"); return; }
+    if (data.build && myBuild && data.build !== myBuild) newBuild = true;
+    snapSave(data);
     const prev = me;
     me = data;
     me.balance_enabled = true;
@@ -3874,11 +3922,12 @@
     // Opened straight on support: the home screen is what «Назад» leads to now.
     if (quickSupport) { quickSupport = false; if (cur && cur.key === "support") { stack = [{ key: "home", params: {} }]; syncBack(); return; } }
     if (!cur || SCR[cur.key].bare) { first(); return; }
-    // Fresh data repaints screens that show it, only when something they show has changed.
+    // Fresh data repaints screens that show it, only when something they show has changed
+    // (or when they were drawn from the kept copy, which has no keys).
     const s = SCR[cur.key];
     if (s.live) {
       const before = cur.sig, after = s.sig ? s.sig(cur.params) : "";
-      if (before !== after) { cur.sig = after; if (prev) rerender(); }
+      if (before !== after || (prev && prev.__cached)) { cur.sig = after; if (prev) rerender(); }
     }
     celebrate(prev);
     // Back from the connect page with the key in an app: «Ключ готов» has nothing left to say — home, to the frog.
@@ -3923,6 +3972,9 @@
   function failed(err) {
     const msg = (err && err.message) || "Не удалось загрузить данные";
     if (!inTelegram() && (/недействительна|истекла/i.test(msg) || !lkToken)) { saveToken(""); go("login", {}, "x"); return; }
+    if (/недействительна|истекла/i.test(msg)) call(() => localStorage.removeItem(SNAP));
+    // The kept cabinet is on screen: keep it, and try again in a moment.
+    else if (me && me.__cached && cur && !SCR[cur.key].bare) { toast("Нет связи — показываем последние данные"); setTimeout(() => { freshWait = load(true).catch(() => {}); }, 4000); return; }
     go("fail", { msg }, "x");
   }
 
@@ -3933,11 +3985,12 @@
     tg.onEvent("safeAreaChanged", applyViewport);
     tg.onEvent("contentSafeAreaChanged", applyViewport);
     // Back in Telegram (say, from the connect page in the browser): fresh data at once, so the screen shows what changed.
-    tg.onEvent("activated", () => { call(() => tg.expand()); fullscreen(); applyViewport(); if (me) load(true).catch(() => {}); });
+    tg.onEvent("activated", () => { if (reloadIfNew()) return; call(() => tg.expand()); fullscreen(); applyViewport(); if (me) load(true).catch(() => {}); });
   }
   let visTimer = 0;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !me) return;
+    if (reloadIfNew()) return;
     clearTimeout(visTimer);
     visTimer = setTimeout(() => load(true).then(() => cur && cur.key === "wait" && checkPaid(cur.el)).catch(() => {}), 400);
   });
@@ -3952,8 +4005,16 @@
 
   window.__cab = { go, back, get me() { return me; }, get cur() { return cur; }, load, toast, boom };
   // «Поддержка» from the bot: the chat opens at once and the rest of the cabinet loads behind it.
+  // Only a plain opening: a link from the bot to a given screen waits for the fresh data, as before.
+  const kept = (inTelegram() || lkToken) && !new URLSearchParams(location.search).get("screen") ? snapLoad() : null;
   if (new URLSearchParams(location.search).get("screen") === "support" && (inTelegram() || lkToken)) {
     entryDone = true; quickSupport = true; openSupport();
+  } else if (kept) {
+    // The last cabinet at once; /api/me brings the fresh one behind it.
+    me = kept; me.balance_enabled = true;
+    if (me.brand_name) document.title = me.brand_name;
+    window.__cabFromCache = true;
+    first();
   } else go("boot", {}, "x");
-  load().catch(failed);
+  freshWait = load().catch(failed);
 })();
