@@ -1557,3 +1557,23 @@ CREATE TABLE IF NOT EXISTS tg_ad_fraud (
     paused_at TIMESTAMPTZ,
     checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- «Статистика → Устройства»: every device ever added, kept when the device is deleted (by its owner or the
+-- never-online cleanup), so a past day's count does not shrink. Devices that already existed are copied in.
+CREATE TABLE IF NOT EXISTS device_births (
+    device_id BIGINT PRIMARY KEY,
+    telegram_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS device_births_created_idx ON device_births (created_at);
+CREATE OR REPLACE FUNCTION track_device_birth() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO device_births (device_id, telegram_id, created_at)
+    VALUES (NEW.id, NEW.telegram_id, COALESCE(NEW.created_at, NOW())) ON CONFLICT (device_id) DO NOTHING;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS devices_birth ON devices;
+CREATE TRIGGER devices_birth AFTER INSERT ON devices FOR EACH ROW EXECUTE FUNCTION track_device_birth();
+INSERT INTO device_births (device_id, telegram_id, created_at)
+SELECT id, telegram_id, created_at FROM devices WHERE created_at IS NOT NULL ON CONFLICT (device_id) DO NOTHING;

@@ -41,16 +41,18 @@ class PaySoonStatisticsTest(unittest.IsolatedAsyncioTestCase):
 class AdminStatisticsTest(unittest.IsolatedAsyncioTestCase):
     async def test_moscow_days_zero_fill_and_separate_currencies(self):
         pool = SimpleNamespace(fetch=AsyncMock(side_effect=[[
-            {'day': date(2026, 9, 27), 'kind': 'payments', 'code': 'topup_100', 'value': 2},
-            {'day': date(2026, 9, 27), 'kind': 'payments', 'code': 'topup_250', 'value': 1},
+            {'day': date(2026, 9, 27), 'kind': 'payments', 'code': '', 'value': 3},
+            {'day': date(2026, 9, 27), 'kind': 'rub', 'code': '', 'value': 200},
+            {'day': date(2026, 9, 27), 'kind': 'rub_plan', 'code': 'topup_250', 'value': 1},
             {'day': date(2026, 9, 27), 'kind': 'stars', 'code': '', 'value': 70},
             {'day': date(2026, 9, 21), 'kind': 'registered', 'code': '', 'value': 3},
             {'day': date(2026, 9, 15), 'kind': 'registered', 'code': '', 'value': 4},
         ], [
             {'kind': 'registered', 'code': '', 'value': 4},
-            {'kind': 'payments', 'code': 'topup_100', 'value': 1},
+            {'kind': 'payments', 'code': '', 'value': 1},
+            {'kind': 'rub', 'code': '', 'value': 100},
         ]]), fetchrow=AsyncMock(return_value={'traffic_bytes': 100, 'devices_total': 2}))
-        settings = SimpleNamespace(topup_rub_for_code=lambda c: {'topup_100': 100, 'topup_250': 250}[c])
+        settings = SimpleNamespace(topup_rub_for_code=lambda c: {'topup_250': 250}[c])
         with patch.object(db, '_pool_req', return_value=pool), patch.object(db, 'get_settings', return_value=settings), patch.object(db, '_utc_now', return_value=datetime(2026, 9, 26, 22, tzinfo=timezone.utc)):
             result = await db.admin_statistics(7)
         self.assertEqual(len(result['series']), 7)
@@ -74,6 +76,8 @@ class AdminStatisticsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['previous']['totals']['rub'], 100)
         self.assertIn("status = 'granted'", sql)
         self.assertIn('COALESCE(paid_at, created_at)', sql)
+        self.assertIn('ton_orders', sql)
+        self.assertIn('device_births', sql)
         self.assertIn('at >= $1 AND at < $2', sql)
 
     async def test_unsupported_period_rejected_before_database(self):

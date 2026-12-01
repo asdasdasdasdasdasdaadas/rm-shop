@@ -2824,10 +2824,19 @@ _STATISTICS_EVENTS = """
         UNION ALL SELECT bot_started_at, 'started', '', 1 FROM users
         UNION ALL SELECT first_online_at, 'connected', '', 1 FROM users
         UNION ALL SELECT created_at, 'referred', '', 1 FROM users WHERE referred_by IS NOT NULL
-        UNION ALL SELECT created_at, 'devices', '', 1 FROM devices
+        UNION ALL SELECT created_at, 'devices', '', 1 FROM device_births
         UNION ALL SELECT created_at, 'promo', '', 1 FROM promo_uses
-        UNION ALL SELECT COALESCE(paid_at, created_at), 'payments', plan_code, 1
+        UNION ALL SELECT COALESCE(paid_at, created_at), 'payments', '', 1
             FROM pay_orders WHERE status = 'granted'
+        UNION ALL SELECT COALESCE(o.paid_at, o.created_at),
+                CASE WHEN COALESCE(r.amount, o.amount_kop / 100.0) IS NULL THEN 'rub_plan' ELSE 'rub' END,
+                CASE WHEN COALESCE(r.amount, o.amount_kop / 100.0) IS NULL THEN o.plan_code ELSE '' END,
+                COALESCE(ROUND(COALESCE(r.amount, o.amount_kop / 100.0))::bigint, 1)
+            FROM pay_orders o LEFT JOIN payment_receipts r ON r.payment_key = 'order:' || o.order_id
+            WHERE o.status = 'granted'
+        UNION ALL SELECT COALESCE(paid_at, created_at), 'payments', '', 1 FROM ton_orders WHERE status = 'paid'
+        UNION ALL SELECT COALESCE(paid_at, created_at), 'rub', '', ROUND(COALESCE(credited_rub, rub))::bigint
+            FROM ton_orders WHERE status = 'paid'
         UNION ALL SELECT created_at, 'stars', '', stars FROM payments
         UNION ALL SELECT created_at, 'star_payments', '', 1 FROM payments
     )
@@ -2837,9 +2846,12 @@ _STATISTICS_KEYS = ('registered', 'started', 'connected', 'referred', 'devices',
 
 
 def _add_statistics_row(point: dict, row, settings) -> None:
-    point[row['kind']] += int(row['value'])
-    if row['kind'] == 'payments':
+    """«payments» are paid CISPay/RollyPay invoices and TON payments; «rub» is what they really brought.
+    An old RollyPay payment that kept no amount («rub_plan») counts at its plan's price."""
+    if row['kind'] == 'rub_plan':
         point['rub'] += settings.topup_rub_for_code(row['code']) * int(row['value'])
+        return
+    point[row['kind']] += int(row['value'])
 
 
 async def admin_statistics(days: int = 30) -> dict:
