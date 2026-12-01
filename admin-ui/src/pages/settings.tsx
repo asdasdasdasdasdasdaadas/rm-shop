@@ -208,7 +208,7 @@ const groups: Group[] = [
     id: "sharing",
     nav: "Клиенты и доступ",
     title: "Шеринг подписки",
-    description: "Раз в 10 минут бот берёт из панели IP каждого устройства: много IP — предупреждение, ещё больше — наказание.",
+    description: "Раз в 10 минут бот берёт из панели IP каждого устройства и считает сети: у мобильного оператора один телефон получает много IP, но из пары его сетей. Много сетей — предупреждение, ещё больше и одновременно — наказание.",
     fields: [
       {
         key: "sharing_alert_enabled",
@@ -218,21 +218,21 @@ const groups: Group[] = [
       },
       {
         key: "sharing_alert_simultaneous",
-        label: "Если IP одновременно от",
+        label: "Если сетей одновременно от",
         type: "number",
         min: 2,
         max: 50,
         parent: "sharing_alert_enabled",
-        hint: "За последние 10 минут. Wi-Fi и мобильный вместе — это 2.",
+        hint: "Считается, только если держалось 3 проверки (30 мин) за сутки. Переключение Wi-Fi на мобильный — одна проверка, не считается.",
       },
       {
         key: "sharing_alert_daily",
-        label: "Или IP за сутки от",
+        label: "Или сетей за сутки от",
         type: "number",
         min: 2,
         max: 500,
         parent: "sharing_alert_enabled",
-        hint: "Мобильный интернет сам часто меняет IP, поэтому порог выше.",
+        hint: "Ловит и ключ, которым пользуются по очереди. Дома, мобильный и работа — уже 3 сети, ставьте от 6.",
       },
       {
         key: "sharing_block_enabled",
@@ -242,21 +242,21 @@ const groups: Group[] = [
       },
       {
         key: "sharing_block_simultaneous",
-        label: "Если IP одновременно от",
+        label: "Если сетей одновременно от",
         type: "number",
         min: 3,
         max: 50,
         parent: "sharing_block_enabled",
-        hint: "Выше порога предупреждения, чтобы не задеть телефон с Wi-Fi и LTE.",
+        hint: "Тоже 3 проверки (30 мин) за сутки. Выше порога предупреждения.",
       },
       {
         key: "sharing_block_daily",
-        label: "Или IP за сутки от",
+        label: "Или сетей за сутки от",
         type: "number",
         min: 5,
         max: 500,
         parent: "sharing_block_enabled",
-        hint: "Мобильный интернет за день даёт 5–10 адресов.",
+        hint: "Только если устройство ещё и было в 2+ сетях одновременно 30 мин за сутки: за одни поездки не блокирует.",
       },
       {
         key: "sharing_delete_device",
@@ -1596,7 +1596,7 @@ function SharingCheck() {
             {(last.caught as Data[]).map((c) => (
               <div key={c.telegram_id} className="rounded-md border p-3 text-sm">
                 <div className="font-medium">
-                  {who(c)} · {c.title || "устройство"} · {c.now_ips} IP сейчас · {c.day_ips} за сутки
+                  {who(c)} · {c.title || "устройство"} · до {c.now_ips} сетей сразу · {c.day_ips} за сутки
                 </div>
                 <ul className="mt-1 text-muted-foreground">
                   {(c.actions as string[]).map((a, i) => (
@@ -1613,7 +1613,7 @@ function SharingCheck() {
           </div>
         )}
         <div className="space-y-2">
-          <div className="text-sm font-medium">Больше всего IP сейчас</div>
+          <div className="text-sm font-medium">Ближе всего к порогу</div>
           {resource.error ? (
             <Failure message={resource.error} retry={resource.reload} />
           ) : top.length === 0 ? (
@@ -1625,7 +1625,7 @@ function SharingCheck() {
                   <span className="font-medium">{who(t)}</span>
                   <span className="text-muted-foreground">{t.title || "устройство"}</span>
                   <span className="ml-auto tabular-nums">
-                    {t.now_ips} сейчас · {t.day_ips} за сутки
+                    до {t.now_ips} сразу · {t.day_ips} сетей за сутки
                   </span>
                   {t.blocked && <Badge variant="destructive">заблокирован</Badge>}
                 </div>

@@ -15,7 +15,7 @@ def settings(**kw):
                               "sharing_block_enabled": True, "sharing_block_simultaneous": 5, "sharing_block_daily": 25,
                               "sharing_delete_device": True, "sharing_penalty_enabled": True,
                               "sharing_penalty_balance_rub": -100000, "sharing_notify_user": True,
-                              "webapp_public_url": "https://lk.example", "admin_id_set": {42}, **kw})
+                              "webapp_public_url": "https://lk.example", "admin_id_set": {42}, "required_channel_id": None, **kw})
 
 
 class FakePanel:
@@ -45,14 +45,15 @@ class FormatTest(unittest.TestCase):
         now = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)
         row = {"device_id": 7, "telegram_id": 123, "username": "vasya", "first_name": "Вася", "title": "iPhone",
                "platform": "iOS", "client": "Happ", "created_at": now - timedelta(days=10), "used_traffic_bytes": 0,
-               "lifetime_traffic_bytes": 20 * 1024 ** 3, "now_ips": 4, "day_ips": 12}
+               "lifetime_traffic_bytes": 20 * 1024 ** 3, "now_ips": 4, "day_ips": 5, "day_addrs": 12, "together": 3}
         ips = [{"ip": f"10.0.0.{i}", "last_seen": now - timedelta(minutes=i * 5)} for i in range(12)]
         with patch.object(sharing_alert, "get_settings", return_value=settings()):
             text, kb = sharing_alert.format_alert(row, ips, now)
         self.assertIn("Шеринг подписки", text)
         self.assertIn("@vasya", text)
         self.assertIn("<code>123</code>", text)
-        self.assertIn("Одновременно: <b>4 IP</b> · за сутки: <b>12 IP</b>", text)
+        self.assertIn("Одновременно: до <b>4 сети</b> · держалось 30 мин за сутки", text)
+        self.assertIn("За сутки: <b>5 сетей</b> (12 IP)", text)
         self.assertIn("<code>10.0.0.0</code> — сейчас", text)
         self.assertIn("<code>10.0.0.3</code> — 15 мин назад", text)
         self.assertIn("… и ещё 2", text)
@@ -90,6 +91,17 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
         self.proc.stdin.close()
         await self.proc.wait()
 
+    async def nets(self, device, n, first=10, ago="NOW()"):
+        """n IPs of device, each from its own network (first octet first..first+n-1)."""
+        await self.pool.execute(f"""INSERT INTO device_ips (device_id, ip, last_seen)
+            SELECT {device}, ({first} + g - 1) || '.1.0.1', {ago} FROM generate_series(1, {n}) g""")
+
+    async def at_once(self, device, nets, checks=3, skip=0):
+        """The device was at `nets` networks at once in `checks` separate 10-minute checks today
+        (15 minutes apart, the first `skip` slots back left out)."""
+        await self.pool.execute(f"""INSERT INTO device_ip_peaks (device_id, at, nets)
+            SELECT {device}, NOW() - g * INTERVAL '15 minutes', {nets} FROM generate_series({skip} + 1, {skip} + {checks}) g""")
+
     async def test_collect_claim_once_and_drop_old(self):
         panel = FakePanel(datetime.now(timezone.utc))
         self.assertEqual(await sharing_alert.collect(panel), 5)  # 1.1.1.1 on both nodes is one row
@@ -97,19 +109,64 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
         ips = await db.device_ips_recent(10)
         self.assertEqual([x["ip"] for x in ips][:1], ["1.1.1.1"])  # the newest lastSeen of both nodes wins
         self.assertEqual(len(ips), 4)
-        rows = await db.claim_sharing_alerts(3, 10)
+        # The check noted 3 networks at once for device 10 (device 11 had one: not noted).
+        peaks = await self.pool.fetch("SELECT device_id, nets FROM device_ip_peaks")
+        self.assertEqual([(r["device_id"], r["nets"]) for r in peaks], [(10, 3)])
+        # One check at 3 networks is not «at once» yet, and 4 networks a day are under 10.
+        self.assertEqual(await db.claim_sharing_alerts(3, 10), [])
+        # The warning's daily count needs nothing at once: a key used by turns is still seen.
+        rows = await db.claim_sharing_alerts(3, 4)
         self.assertEqual([(r["device_id"], r["now_ips"], r["day_ips"], r["username"]) for r in rows], [(10, 3, 4, "vasya")])
-        self.assertEqual(await db.claim_sharing_alerts(3, 10), [])  # once per 3 days
-        # Half again as many IPs: reported sooner.
-        await self.pool.execute("INSERT INTO device_ips (device_id, ip, last_seen) VALUES (10, '5.5.5.5', NOW()), (10, '6.6.6.6', NOW())")
-        self.assertEqual([r["now_ips"] for r in await db.claim_sharing_alerts(3, 10)], [5])
+        self.assertEqual(await db.claim_sharing_alerts(3, 4), [])  # once per 3 days
+        # Half again as many networks: reported sooner.
+        await self.nets(10, 2, first=50)
+        self.assertEqual([r["day_ips"] for r in await db.claim_sharing_alerts(3, 4)], [6])
         await self.pool.execute("UPDATE device_ips SET last_seen = NOW() - INTERVAL '40 days' WHERE ip='4.4.4.4'")
+        await self.pool.execute("INSERT INTO device_ip_peaks (device_id, at, nets) VALUES (10, NOW() - INTERVAL '3 days', 2)")
         await db.prune_device_ips(30)
         self.assertEqual(await self.pool.fetchval("SELECT COUNT(*) FROM device_ips WHERE device_id=10"), 5)
+        self.assertEqual(await self.pool.fetchval("SELECT COUNT(*) FROM device_ip_peaks"), 1)
+
+    async def test_mobile_phone_is_not_sharing(self):
+        """The case from the live channel: one phone, home Wi-Fi and a mobile operator handing out IPs."""
+        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen) VALUES
+            (10, '94.29.16.66', NOW()), (10, '91.79.4.141', NOW() - INTERVAL '5 hours'),
+            (10, '91.78.28.100', NOW() - INTERVAL '6 hours'), (10, '91.78.28.34', NOW() - INTERVAL '20 hours'),
+            (10, '2A00:1FA0:1:2::5', NOW() - INTERVAL '2 hours'), (10, '2a00:1fa0:9:9::1', NOW() - INTERVAL '3 hours'),
+            (10, '::ffff:94.29.200.1', NOW() - INTERVAL '1 hour')""")
+        top = await db.sharing_top()
+        self.assertEqual((top[0]["now_ips"], top[0]["day_ips"], top[0]["day_addrs"]), (1, 4, 7))  # 7 IPs, 4 networks
+        await db.record_ip_peaks()
+        self.assertEqual(await self.pool.fetchval("SELECT COUNT(*) FROM device_ip_peaks"), 0)  # one network right now
+        self.assertEqual(await db.claim_sharing_alerts(3, 10), [])
+        self.assertEqual(await db.sharing_offenders(5, 25), [])
+        # Wi-Fi to LTE: two networks in one check is not «at once», even for the lowest threshold.
+        await self.at_once(10, 2, checks=1)
+        self.assertEqual(await db.claim_sharing_alerts(2, 10), [])
+        # Same two networks for three checks: now it is.
+        await self.pool.execute("DELETE FROM device_ip_peaks")
+        await self.at_once(10, 2, checks=3)
+        self.assertEqual([r["together"] for r in await db.claim_sharing_alerts(2, 10)], [3])
+
+    async def test_manual_checks_in_one_minute_are_one_check(self):
+        await self.nets(10, 3)
+        for _ in range(3):   # «Проверить сейчас» pressed three times
+            await db.record_ip_peaks()
+        self.assertEqual(await db.claim_sharing_alerts(3, 10), [])
+
+    async def test_block_needs_networks_at_once(self):
+        """Many networks a day only warn; the block also wants 2+ networks at once for half an hour."""
+        await self.nets(10, 30, ago="NOW() - INTERVAL '3 hours'")
+        self.assertEqual(await db.sharing_offenders(5, 25), [])
+        self.assertEqual([r["device_id"] for r in await db.claim_sharing_alerts(3, 10)], [10])
+        await self.at_once(10, 2, checks=2)
+        self.assertEqual(await db.sharing_offenders(5, 25), [])
+        await self.at_once(10, 2, checks=1, skip=2)   # a third check
+        self.assertEqual([(r["device_id"], r["day_ips"]) for r in await db.sharing_offenders(5, 25)], [(10, 30)])
 
     async def test_send_due_goes_to_admins(self):
-        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen) VALUES
-            (10, '1.1.1.1', NOW()), (10, '2.2.2.2', NOW()), (10, '3.3.3.3', NOW())""")
+        await self.nets(10, 3)
+        await self.at_once(10, 3)
         sent = []
 
         class Bot:
@@ -119,18 +176,17 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
         with patch("app.live._chat_id", return_value=None), patch("app.config.get_settings", return_value=settings()):
             self.assertEqual(await sharing_alert.send_due(Bot()), 1)
         self.assertEqual(sent[0][0], 42)
-        self.assertIn("3 IP", sent[0][1])
+        self.assertIn("до <b>3 сети</b>", sent[0][1])
 
     async def test_block_due_switches_off_every_key_once(self):
         await self.pool.execute("UPDATE users SET remnawave_id = 500, balance_rub = 340 WHERE telegram_id = 1")
         await self.pool.execute("INSERT INTO users (telegram_id, first_name) VALUES (42, 'Админ')")
         await self.pool.execute("INSERT INTO devices (id, telegram_id, title, remnawave_id) VALUES (12, 1, 'Mac', 502), (13, 42, 'A', 900)")
-        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen)
-            SELECT 10, '10.0.0.' || g, NOW() FROM generate_series(1, 5) g""")
-        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen)
-            SELECT 13, '10.1.0.' || g, NOW() FROM generate_series(1, 9) g""")   # the admin: never blocked
-        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen)
-            SELECT 11, '10.2.0.' || g, NOW() - INTERVAL '2 hours' FROM generate_series(1, 4) g""")  # under both thresholds
+        await self.nets(10, 5)
+        await self.at_once(10, 5)
+        await self.nets(13, 9, first=100)   # the admin: never blocked
+        await self.at_once(13, 9)
+        await self.nets(11, 4, first=150, ago="NOW() - INTERVAL '2 hours'")  # under both thresholds
 
         class Rw:
             def __init__(self):
@@ -167,7 +223,7 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(u["sharing_at"])
             ev = await self.pool.fetchrow("SELECT amount, balance_after FROM billing_events WHERE telegram_id=1 AND kind='sharing'")
             self.assertEqual((ev["amount"], ev["balance_after"]), (-100340, -100000))
-            self.assertIn("5 IP одновременно", await self.pool.fetchval("SELECT blocked_reason FROM users WHERE telegram_id=1"))
+            self.assertIn("5 сетей одновременно", await self.pool.fetchval("SELECT blocked_reason FROM users WHERE telegram_id=1"))
             self.assertFalse(await db.user_is_blocked(2))
             self.assertFalse(await db.user_is_blocked(42))
             told.assert_awaited_once()
@@ -175,7 +231,7 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("заблокирован", sent[0][1])
             self.assertIn("Устройство «iPhone» удалено", sent[0][1])
             self.assertIn("Баланс: −100 000 ₽ (списано 100 340 ₽)", sent[0][1])
-            self.assertIn("10.0.0.1", sent[0][1])                     # IPs read before the device went
+            self.assertIn("10.1.0.1", sent[0][1])                     # IPs read before the device went
             # Already blocked: not again, and no plain sharing warning either.
             self.assertEqual(await sharing_alert.block_due(rw, Bot()), [])
             self.assertNotIn(1, [r["telegram_id"] for r in await db.claim_sharing_alerts(3, 10)])
@@ -186,8 +242,8 @@ class SharingTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_block_when_delete_and_fine_are_off(self):
         await self.pool.execute("UPDATE users SET balance_rub = 70 WHERE telegram_id = 1")
-        await self.pool.execute("""INSERT INTO device_ips (device_id, ip, last_seen)
-            SELECT 10, '10.0.0.' || g, NOW() FROM generate_series(1, 6) g""")
+        await self.nets(10, 6)
+        await self.at_once(10, 6)
 
         class Rw:
             off, deleted = [], []

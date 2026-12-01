@@ -1115,6 +1115,22 @@ CREATE TABLE IF NOT EXISTS device_ips (
 CREATE INDEX IF NOT EXISTS device_ips_last_seen_idx ON device_ips (last_seen);
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS sharing_alert_at TIMESTAMPTZ;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS sharing_alert_ips INTEGER;
+-- Sharing counts networks, not addresses: a mobile operator hands one phone many IPs from its own pool
+-- (IPv4 first two octets, IPv6 first two groups, ::ffff:a.b.c.d as IPv4).
+CREATE OR REPLACE FUNCTION ip_net(ip TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN x LIKE '%:%' THEN lower(split_part(x, ':', 1) || ':' || split_part(x, ':', 2))
+                ELSE split_part(x, '.', 1) || '.' || split_part(x, '.', 2) END
+    FROM (SELECT regexp_replace(ip, '^::ffff:', '', 'i') AS x) t
+$$;
+-- Each check: devices seen from 2+ networks at once. «At once» counts only when it lasts several checks,
+-- so switching Wi-Fi to LTE (one check with two networks) is not sharing.
+CREATE TABLE IF NOT EXISTS device_ip_peaks (
+    device_id BIGINT NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
+    at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    nets INTEGER NOT NULL,
+    PRIMARY KEY (device_id, at)
+);
+CREATE INDEX IF NOT EXISTS device_ip_peaks_at_idx ON device_ip_peaks (at);
 
 -- «Подключился, но трафика нет» (app/stuck_alert.py): when a device first went online, and when the admin heard of it.
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS first_online_at TIMESTAMPTZ;
