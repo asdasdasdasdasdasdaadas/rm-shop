@@ -12,9 +12,7 @@ from app.billing import expire_human
 from app.config import get_settings
 from app.remnawave import (
     RemnawaveClient,
-    days_remaining,
     fetch_user_diagnostics,
-    format_bytes,
     is_subscription_active,
     panel_user_key,
     parse_expire,
@@ -52,28 +50,6 @@ def _clip_context(raw: Any) -> dict:
     return raw
 
 
-def _items(data: Any) -> list:
-    if data is None or (isinstance(data, dict) and data.get("_error")):
-        return []
-    if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    if isinstance(data, dict):
-        for key in ("devices", "users", "items", "history", "data"):
-            val = data.get(key)
-            if isinstance(val, list):
-                return [x for x in val if isinstance(x, dict)]
-        if any(k in data for k in ("hwid", "uuid", "id", "name")):
-            return [data]
-    return []
-
-
-def _human_dt(value) -> str:
-    dt = _dt(value)
-    if not dt:
-        return "нет"
-    return dt.astimezone().strftime("%d.%m.%Y %H:%M:%S")
-
-
 def _ago(value) -> str:
     dt = _dt(value)
     if not dt:
@@ -89,37 +65,6 @@ def _ago(value) -> str:
     if sec < 86400:
         return f"{sec // 3600} ч назад"
     return f"{sec // 86400} дн назад"
-
-
-def _line(label: str, value: Any) -> str:
-    text = "нет" if value is None or value == "" else str(value)
-    return f"{label}: <code>{escape(text)}</code>"
-
-
-def _squads(user: dict) -> str:
-    raw = user.get("activeInternalSquads")
-    names: list[str] = []
-    if isinstance(raw, list):
-        for item in raw:
-            if isinstance(item, dict):
-                names.append(str(item.get("name") or item.get("uuid") or ""))
-            elif item:
-                names.append(str(item))
-    return ", ".join(x for x in names if x) or "нет"
-
-
-def _compact(data: Any, limit: int = 900) -> str:
-    if data is None:
-        return "нет"
-    if isinstance(data, dict) and data.get("_error"):
-        return f"ошибка панели: {data.get('_error')}"
-    try:
-        text = json.dumps(data, ensure_ascii=False, default=str)
-    except TypeError:
-        text = str(data)
-    if len(text) > limit:
-        return text[:limit] + "…"
-    return text
 
 
 def _guess(local: dict | None, devices: list[dict], panels: list[dict], flags: dict) -> list[str]:
@@ -169,119 +114,6 @@ def _guess(local: dict | None, devices: list[dict], panels: list[dict], flags: d
     return reasons
 
 
-def _panel_block(diag: dict, shop_title: str) -> str:
-    user = diag.get("user") or {}
-    traffic = user.get("userTraffic") if isinstance(user.get("userTraffic"), dict) else {}
-    used = traffic.get("usedTrafficBytes") or user.get("usedTrafficBytes")
-    life = traffic.get("lifetimeUsedTrafficBytes") or user.get("lifetimeUsedTrafficBytes")
-    limit = user.get("trafficLimitBytes")
-    online = traffic.get("onlineAt") or user.get("onlineAt")
-    first = traffic.get("firstConnectedAt") or user.get("firstConnectedAt")
-    node_uuid = traffic.get("lastConnectedNodeUuid") or user.get("lastConnectedNodeUuid") or ""
-    lines = [
-        f"<b>Панель: {escape(str(shop_title or user.get('username') or user.get('id') or 'учётка'))}</b>",
-        _line("id", user.get("id")),
-        _line("username", user.get("username")),
-        _line("uuid", user.get("uuid")),
-        _line("shortUuid", user.get("shortUuid")),
-        _line("status", user.get("status")),
-        _line("активна", "да" if is_subscription_active(user) else "нет"),
-        _line("до", expire_human(user)),
-        _line("дней", days_remaining(user)),
-        _line("создана", _human_dt(user.get("createdAt"))),
-        _line("обновлена", _human_dt(user.get("updatedAt"))),
-        _line("tag", user.get("tag")),
-        _line("description", user.get("description")),
-        _line("сквады", _squads(user)),
-        _line("HWID limit", user.get("hwidDeviceLimit")),
-        _line("traffic strategy", user.get("trafficLimitStrategy")),
-        _line("лимит", format_bytes(int(limit or 0))),
-        _line("трафик сейчас", format_bytes(int(used or 0))),
-        _line("трафик всего", format_bytes(int(life or 0))),
-        _line("первый коннект", f"{_human_dt(first)} ({_ago(first)})"),
-        _line("онлайн", f"{_human_dt(online)} ({_ago(online)})"),
-        _line("last node uuid", node_uuid or "нет"),
-        _line("subLastUserAgent", user.get("subLastUserAgent") or user.get("lastUserAgent")),
-        _line("subLastOpenedAt", _human_dt(user.get("subLastOpenedAt") or user.get("subLastOpened"))),
-        _line("ссылка", user.get("subscriptionUrl") or "нет"),
-    ]
-    node = diag.get("node")
-    if isinstance(node, dict) and not node.get("_error"):
-        lines.append(
-            _line(
-                "нода",
-                f"{node.get('name') or node.get('uuid')} · {node.get('address') or ''} "
-                f"status={node.get('isConnected') if 'isConnected' in node else node.get('status')}",
-            )
-        )
-    elif node_uuid:
-        lines.append(_line("нода raw", _compact(node, 400)))
-    hwid_items = _items(diag.get("hwid"))
-    lines.append(_line("HWID устройств", len(hwid_items)))
-    for item in hwid_items[:8]:
-        lines.append(
-            "  "
-            + escape(
-                " · ".join(
-                    str(x)
-                    for x in [
-                        item.get("hwid") or item.get("fingerprint"),
-                        item.get("platform") or item.get("os"),
-                        item.get("deviceModel") or item.get("deviceOs"),
-                        item.get("userAgent"),
-                        _human_dt(item.get("createdAt") or item.get("updatedAt")),
-                    ]
-                    if x
-                )
-            )
-        )
-    if isinstance(diag.get("hwid"), dict) and diag["hwid"].get("_error") and not hwid_items:
-        lines.append(_line("HWID", diag["hwid"].get("_error")))
-    if diag.get("bandwidth") and not (isinstance(diag["bandwidth"], dict) and diag["bandwidth"].get("_error")):
-        lines.append(_line("bandwidth", _compact(diag.get("bandwidth"), 500)))
-    if diag.get("subscription") and not (
-        isinstance(diag["subscription"], dict) and diag["subscription"].get("_error")
-    ):
-        lines.append(_line("subscription api", _compact(diag.get("subscription"), 500)))
-    return "\n".join(lines)
-
-
-def _client_block(ctx: dict) -> str:
-    if not ctx:
-        return "Клиент: данных нет"
-    tg = ctx.get("telegram") if isinstance(ctx.get("telegram"), dict) else {}
-    br = ctx.get("browser") if isinstance(ctx.get("browser"), dict) else {}
-    me = ctx.get("me") if isinstance(ctx.get("me"), dict) else {}
-    device = ctx.get("device") if isinstance(ctx.get("device"), dict) else {}
-    conn = br.get("connection") if isinstance(br.get("connection"), dict) else {}
-    screen = br.get("screen") if isinstance(br.get("screen"), dict) else {}
-    lines = [
-        "<b>Клиент</b>",
-        _line("источник", ctx.get("source")),
-        _line("экран", ctx.get("view") or ctx.get("screen")),
-        _line("мастер шаг", ctx.get("wizard_step")),
-        _line("открытое устройство", device.get("title") or "нет"),
-        _line("платформа устройства", device.get("platform") or ctx.get("platform")),
-        _line("TG platform", tg.get("platform")),
-        _line("TG version", tg.get("version")),
-        _line("язык TG", tg.get("language")),
-        _line("premium", tg.get("isPremium")),
-        _line("viewport", f"{tg.get('viewportHeight')} / stable {tg.get('viewportStableHeight')}"),
-        _line("UA", br.get("userAgent")),
-        _line("язык браузера", br.get("language")),
-        _line("таймзона", f"{br.get('timezone')} (UTC{br.get('timezoneOffset')})"),
-        _line("online", br.get("online")),
-        _line("сеть", f"{conn.get('type')} rtt={conn.get('rtt')} down={conn.get('downlink')}"),
-        _line("экран", f"{screen.get('w')}x{screen.get('h')} dpr={screen.get('dpr')}"),
-        _line("кабинет days", me.get("days")),
-        _line("кабинет days_left", me.get("days_left")),
-        _line("баланс", me.get("balance_rub")),
-        _line("устройств в ЛК", me.get("device_count")),
-        _line("has_access", me.get("has_access")),
-    ]
-    return "\n".join(lines)
-
-
 def _chunks(text: str) -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
@@ -298,34 +130,6 @@ def _chunks(text: str) -> list[str]:
     if buf:
         parts.append("\n".join(buf))
     return parts or [text[:TG_LIMIT]]
-
-
-def _shop_block(local: dict | None, devices: list[dict], flags: dict) -> str:
-    lines = [
-        "<b>Магазин</b>",
-        _line("создан", _human_dt((local or {}).get("created_at"))),
-        _line("оферта", _human_dt((local or {}).get("accepted_legal_at"))),
-        _line("триал", (local or {}).get("trial_used")),
-        _line("баланс руб", (local or {}).get("balance_rub")),
-        _line("заблокирован", _human_dt((local or {}).get("blocked_at")) if (local or {}).get("blocked_at") else "нет"),
-        _line("причина блока", (local or {}).get("blocked_reason")),
-        _line("last_synced", _human_dt((local or {}).get("last_synced_at"))),
-        _line("техработы", flags.get("maintenance")),
-        _line("тарификация на паузе", flags.get("billing_paused")),
-        _line(
-            "тарификация пользователя",
-            "выкл" if (local or {}).get("billing_paused_at") else "вкл",
-        ),
-        _line("устройств", len(devices)),
-    ]
-    for item in devices:
-        lines.append(
-            escape(
-                f"  {item.get('title')} · {item.get('platform') or '—'} · "
-                f"rw={item.get('remnawave_id')} · {item.get('subscription_url') or 'без ссылки'}"
-            )
-        )
-    return "\n".join(lines)
 
 
 async def _load_panels(rw: RemnawaveClient, telegram_id: int) -> list[dict]:

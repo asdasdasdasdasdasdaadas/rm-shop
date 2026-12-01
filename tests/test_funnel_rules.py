@@ -102,14 +102,6 @@ class ReferralRuleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await referrals.reward_connected_friends(object()), 0)
         claim.assert_not_awaited()
 
-    def test_topup_text(self):
-        with patch.object(referrals, "get_settings", return_value=SimpleNamespace(referral_program_enabled=True)), \
-                patch.object(referrals, "notice_text", return_value="Пополнено."):
-            text = referrals.topup_ok_text("100 ₽", can_share=True, local={"balance_rub": 100})
-        self.assertNotIn("Подключение и состояние доступа — в кабинете.", text)
-        self.assertIn("другу 50 ₽ сразу, вам 50 ₽, когда он подключит VPN", text)
-
-
 class RetiredTextsTest(unittest.TestCase):
     def test_idle_and_support_texts_are_gone(self):
         keys = set(notices.DEFAULT_NOTICES) | {f["key"] for f in notices.NOTICE_FIELDS}

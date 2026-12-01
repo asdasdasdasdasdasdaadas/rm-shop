@@ -166,14 +166,6 @@ def validate_shop(body: dict) -> dict:
     out["balance_topup_step"] = _as_int(body.get("balance_topup_step"), 1, 100000, "Шаг пополнения")
     if out["balance_topup_max"] < out["balance_topup_min"]:
         raise ValueError("Максимум пополнения не меньше минимума")
-    out["promo_enabled"] = False
-    if "promo_codes" in body:
-        codes = str(body.get("promo_codes") or "").strip()
-        if len(codes) > 2000:
-            raise ValueError("Промокоды слишком длинные")
-        out["promo_codes"] = codes
-    else:
-        out["promo_codes"] = str(get_settings().promo_codes or "")
     out["plan_1m_rub"] = _as_float(body.get("plan_1m_rub"), 1, 100000, "Тариф 1 месяц")
     out["plan_3m_rub"] = _as_float(body.get("plan_3m_rub"), 1, 100000, "Тариф 3 месяца")
     out["plan_6m_rub"] = _as_float(body.get("plan_6m_rub"), 1, 100000, "Тариф 6 месяцев")
@@ -286,8 +278,6 @@ def snapshot() -> dict:
             "balance_topup_min": s.balance_topup_min,
             "balance_topup_max": s.balance_topup_max,
             "balance_topup_step": s.balance_topup_step,
-            "promo_enabled": s.promo_enabled,
-            "promo_codes": s.promo_codes,
             "plan_1m_rub": s.plan_1m_rub,
             "plan_3m_rub": s.plan_3m_rub,
             "plan_6m_rub": s.plan_6m_rub,
@@ -368,7 +358,6 @@ async def load_shop_overlay() -> None:
             await db.set_kv(KV_KEY, json.dumps(data, ensure_ascii=False))
         await db.set_kv("vpn_links_v3", "1")
     set_shop_overlay(data)
-    await db.migrate_legacy_promo_codes()
 
 
 async def save_shop_overlay(body: dict) -> dict:

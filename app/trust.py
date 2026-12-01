@@ -13,11 +13,6 @@ from app.texts import rub_text
 MAINTENANCE_TEXT = "Сейчас ведутся технические работы. Сервис временно недоступен."
 
 
-def daily_cost_rub(device_count: int, price: int | None = None) -> int:
-    day = max(1, price if price is not None else get_settings().vpn_day_price_rub)
-    return day * max(0, int(device_count or 0))
-
-
 def one_device_day_rub(price: int | None = None) -> int:
     return max(1, price if price is not None else get_settings().vpn_day_price_rub)
 

@@ -121,7 +121,6 @@ async def main() -> None:
     _warn_deploy(settings)
     await db.init_db()
     await load_shop_overlay()
-    await db.migrate_legacy_promo_codes()
     rw = RemnawaveClient()
     runtime.rw = rw
     from app.cispay import CISPayClient

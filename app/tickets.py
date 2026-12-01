@@ -58,11 +58,6 @@ async def reply_minutes() -> int | None:
     return value
 
 MAX_BODY = 2000
-STATUS_LABEL = {
-    "open": "ждёт ответа",
-    "pending": "есть ответ",
-    "closed": "закрыт",
-}
 
 
 def preview(text: str, limit: int = 80) -> str:

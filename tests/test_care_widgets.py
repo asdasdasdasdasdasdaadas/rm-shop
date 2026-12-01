@@ -9,7 +9,7 @@ from app import db, referrals, reminder_tracking, widgets, widgets_care as care,
 
 
 def settings(**kw):
-    base = dict(brand_name='Лягушка <VPN>', vpn_day_price_rub=5, referral_program_enabled=True,
+    base = dict(brand_name='Лягушка <VPN>', vpn_day_price_rub=5, widgets_enabled=True, referral_program_enabled=True,
                 referral_reward_rub=50, referral_invitee_reward_rub=50, bot_username='vpn_bot', admin_id_set={1})
     base.update(kw)
     return SimpleNamespace(**base)

@@ -18,7 +18,6 @@ IDLE = f"({SEEN} <= NOW() - INTERVAL '7 days')"
 # so every time the money runs out again the chain starts over.
 EMPTY_AT = ("((SELECT MAX(d.last_billed_at) FROM devices d WHERE d.telegram_id=u.telegram_id "
             "AND COALESCE(d.kind,'') <> 'router') + INTERVAL '1 day')")
-AUDIENCE = f"(u.first_online_at IS NULL OR NOT {PAID} OR {IDLE})"
 CONDITIONS = (
  {'id':'recover_gift','label':'Подключение: подарок не забран','anchor':'u.bot_started_at','gate':'trial',
   'where':f"NOT {DEVICE} AND NOT {PAID} AND NOT COALESCE(u.trial_used,FALSE) AND u.first_online_at IS NULL",

@@ -448,10 +448,6 @@ def panel_lease_until(*, min_days: int | None = None) -> datetime:
     return at_noon
 
 
-def gb_to_bytes(gb: int) -> int:
-    return 0 if gb <= 0 else gb * 1024 * 1024 * 1024
-
-
 def format_bytes(n: int | None) -> str:
     if not n:
         return "0 Б"

@@ -106,12 +106,10 @@ class ReferralGateTest(unittest.IsolatedAsyncioTestCase):
         settings = SimpleNamespace(balance_enabled=True, referral_program_enabled=False)
         with patch.object(referrals,'get_settings',return_value=settings), \
              patch.object(referrals,'referral_is_payout',return_value=False), \
-             patch.object(db,'reward_referral_payment',AsyncMock(return_value=None)) as reward, \
-             patch.object(db,'claim_invitee_payment_bonus',AsyncMock()) as bonus:
+             patch.object(db,'reward_referral_payment',AsyncMock(return_value=None)) as reward:
             await referrals.maybe_reward_referrer(None,None,2,'Друг',payment_key='pay:1',topup_rub=300,first_payment=True)
             reward.assert_awaited_once_with(2,'pay:1',300,enabled=False,first_payment=True)
             self.assertEqual(await referrals.maybe_reward_invitee(None,2),0)
-            bonus.assert_not_awaited()
 
     def test_program_defaults_to_paused(self):
         from app.config import Settings

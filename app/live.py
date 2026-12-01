@@ -178,10 +178,6 @@ def invited(referrer: dict | None, invitee: dict | None) -> None:
     )
 
 
-def story_posted(user: dict | None) -> None:
-    post(_heading("check", "✅", "Выложил историю") + "\n\n" + _who(user))
-
-
 def acquisition_text(source: dict | None) -> str:
     if source is None:
         return '<b>Источник:</b> не удалось получить данные'

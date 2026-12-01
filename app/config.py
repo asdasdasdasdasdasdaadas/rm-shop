@@ -142,8 +142,6 @@ class Settings(BaseSettings):
     balance_charge_interval: int = 600
     billing_concurrency: int = 12
     billing_bulk_chunk: int = 80
-    promo_enabled: bool = False
-    promo_codes: str = "TEST:3"
     router_enabled: bool = False
     router_rub: int = 490
     router_days: int = 30
@@ -317,18 +315,6 @@ class Settings(BaseSettings):
             return int(key[1:])
         return 0
 
-    @property
-    def promo_map(self) -> dict[str, int]:
-        result: dict[str, int] = {}
-        for chunk in self.promo_codes.split(","):
-            part = chunk.strip()
-            if not part or ":" not in part:
-                continue
-            code, days = part.split(":", 1)
-            if code.strip() and days.strip().isdigit():
-                result[code.strip().upper()] = int(days.strip())
-        return result
-
 
 SHOP_KEYS = frozenset(
     {
@@ -396,8 +382,6 @@ SHOP_KEYS = frozenset(
         "balance_topup_min",
         "balance_topup_max",
         "balance_topup_step",
-        "promo_enabled",
-        "promo_codes",
         "plan_1m_rub",
         "plan_3m_rub",
         "plan_6m_rub",
@@ -437,8 +421,6 @@ def _env_settings() -> Settings:
 def get_settings() -> Settings:
     base = _env_settings()
     update = dict(_overlay)
-    # Promo redemption is always available, including installations with an old disabled setting.
-    update["promo_enabled"] = False
     update["balance_enabled"] = True
     update["router_enabled"] = False
     update.pop("vpn_apps", None)

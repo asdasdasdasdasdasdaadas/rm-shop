@@ -250,8 +250,6 @@ cp .env.example .env
 | `CISPAY_METHODS` | `sbp,crypto,card` | Способы оплаты через CISPay |
 | `CISPAY_TEST` | `false` | Зачислять тестовые платежи Песочницы |
 | `VPN_DAY_PRICE_RUB` | `6` | Цена суток VPN на одно устройство |
-| `PROMO_ENABLED` | `true` | Промокоды |
-| `PROMO_CODES` | `TEST:3` | `КОД:дни`, несколько через запятую |
 | `REMNAWAVE_HWID_LIMIT` | `1` | Лимит устройств, `0` — без лимита |
 | `REMNAWAVE_TRAFFIC_LIMIT_GB` | `0` | `0` — безлимит |
 | `REMNAWAVE_TRAFFIC_STRATEGY` | `NO_RESET` | Стратегия трафика в панели |

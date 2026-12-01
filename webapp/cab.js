@@ -2049,27 +2049,12 @@
         ST("Ещё") +
         cd([[E("🧾") + "История операций" + V(CV), 'data-go="history"'],
           me.autopay ? [E("🔁") + "Автопополнение" + V((apOn() ? "включено " : me.autopay.status === "pending" ? "ждёт оплаты " : "выключено ") + CV), 'data-go="autopay"'] : null,
-          me.promo_enabled ? [E("🎟️") + "Промокод" + V(CV), 'data-go="promo"'] : null,
           [E("💡") + "Частые вопросы" + V(CV), 'data-go="faq"'],
           me.cabinet_site_url && inTelegram() ? [E("💻") + "Кабинет в браузере" + V(esc(siteHost()) + " " + CV), 'data-act="browserHow"'] : null,
           me.legal && me.legal.offer ? [E("📄") + "Пользовательское соглашение" + V(CV), `data-act="link" data-v="${esc(me.legal.offer)}"`] : null,
           me.legal && me.legal.privacy ? [E("🔒") + "Политика конфиденциальности" + V(CV), `data-act="link" data-v="${esc(me.legal.privacy)}"`] : null]);
     },
-    sig: () => JSON.stringify([me.user, me.quiet_notifications, me.notification_settings_available, me.promo_enabled, me.cabinet_site_url, me.autopay]),
-  };
-
-  // ---------- promo ----------
-  SCR.promo = {
-    h(p) {
-      return hc("gold", { ill: "🎟️", h: "Промокод", p: p.result ? esc(p.result) : "Введите код — бонус придёт на баланс",
-        x: `<div class="inp${p.ok ? " ok" : ""}" id="pin"><input id="promoInput" autocapitalize="characters" autocomplete="off" placeholder="Код" maxlength="40" value="${esc(p.code || "")}"><span class="sfx">${p.ok ? "✓ применён" : ""}</span></div>`,
-        pill: p.ok ? "Готово" : "Применить", pa: p.ok ? 'data-act="back"' : 'data-act="promo"' }) +
-        NOTE(`Баланс ${rub(me.balance_rub)}`, true);
-    },
-    on(el) {
-      const i = el.querySelector("#promoInput");
-      i.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ACT.promo(); } });
-    },
+    sig: () => JSON.stringify([me.user, me.quiet_notifications, me.notification_settings_available, me.cabinet_site_url, me.autopay]),
   };
 
   // ---------- автопополнение (app/autopay.py, docs/autopay/autopay-final.html) ----------
@@ -3038,29 +3023,6 @@
         toast(me.quiet_notifications ? "Режим тишины включён" : "Все уведомления включены");
       } catch (e) { showErr(e); }
       rerender();
-    },
-    async promo() {
-      const i = cur.el.querySelector("#promoInput");
-      const code = (i.value || "").trim();
-      if (!code) { i.focus(); return; }
-      haptic();
-      const b = cur.el.querySelector(".pill");
-      b.classList.add("dim");
-      cur.params.code = code;
-      try {
-        const res = await post("/api/promo", { code });
-        cur.params.ok = true;
-        cur.params.result = res.credited_rub != null ? `Начислено ${rub(res.credited_rub)}. Баланс: ${rub(res.balance_rub)}` : `Промокод применён. Добавлено дней: ${res.days}`;
-        await load(true).catch(() => {});
-        rerender(true);
-        boom();
-        notify("success");
-        toast("Промокод применён 🎟️");
-      } catch (e) {
-        cur.params.result = e.message || "Промокод не применён. Проверьте код";
-        rerender(true);
-        notify("error");
-      }
     },
     async trust(b) {
       const t = me.trust || {};

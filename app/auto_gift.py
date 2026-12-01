@@ -10,7 +10,7 @@ to those who never connect. Results count connections and payments within WINDOW
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 
 from app import db
 

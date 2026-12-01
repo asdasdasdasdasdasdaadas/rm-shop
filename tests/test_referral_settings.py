@@ -18,7 +18,6 @@ class ReferralSettingsTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(shop_config,'get_settings',return_value=SimpleNamespace(balance_enabled=True)), \
              patch.object(shop_config.db,'get_kv',AsyncMock(side_effect=read)), \
              patch.object(shop_config.db,'set_kv',AsyncMock(side_effect=write)), \
-             patch.object(shop_config.db,'migrate_legacy_promo_codes',AsyncMock()), \
              patch.object(shop_config,'validate_shop',side_effect=AssertionError('Unrelated validation')):
             for enabled in (True,False):
                 response = await shop_config.save_referral_settings({'referral_program_enabled':enabled,

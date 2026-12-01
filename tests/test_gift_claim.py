@@ -16,11 +16,9 @@ class GiftClaimTest(unittest.IsolatedAsyncioTestCase):
              patch.object(profile, 'trial_is_available', return_value=True), \
              patch.object(profile, 'back_profile_keyboard', return_value=None), \
              patch.object(profile.db, 'get_user', AsyncMock(return_value={'trial_used': False, 'bot_started_at': '2026-09-18'})), \
-             patch.object(profile.db, 'claim_trial_balance', AsyncMock()) as grant, \
-             patch.object(profile.db, 'mark_trial_used', AsyncMock()) as used:
+             patch.object(profile.db, 'claim_trial_balance', AsyncMock()) as grant:
             await profile.activate_trial(cb, AsyncMock())
             grant.assert_not_awaited()
-            used.assert_not_awaited()
             self.assertIn('Принять подарок', cb.message.edit_text.call_args.args[0])
 
     async def test_cabinet_claim_credits_once_even_with_concurrent_requests(self):

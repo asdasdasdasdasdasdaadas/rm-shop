@@ -565,8 +565,3 @@ def validate_notices(raw: Any) -> dict[str, str]:
     return out
 
 
-def sub_block(url: str | None) -> str:
-    link = (url or "").strip()
-    if not link:
-        return ""
-    return f"\n\nСсылка подписки:\n<code>{link}</code>"

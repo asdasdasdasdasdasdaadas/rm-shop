@@ -92,13 +92,6 @@ def normalize_wallet(value: str) -> str:
     return _friendly(workchain, account, bounceable=False)
 
 
-def same_address(a: str | None, b: str | None) -> bool:
-    try:
-        return parse_address(a or "") == parse_address(b or "")
-    except ValueError:
-        return False
-
-
 # ---------- transfer comment as a TON Connect payload ----------
 
 def _crc32c(data: bytes) -> int:

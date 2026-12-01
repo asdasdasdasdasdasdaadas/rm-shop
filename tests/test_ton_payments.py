@@ -22,7 +22,6 @@ def settings(**kw):
 class AddressTest(unittest.TestCase):
     def test_friendly_and_raw_forms_are_the_same_wallet(self):
         self.assertEqual(ton.parse_address(WALLET), ton.parse_address(RAW))
-        self.assertTrue(ton.same_address(WALLET, RAW.upper()))
         self.assertEqual(ton.normalize_wallet(RAW), WALLET)
 
     def test_bounceable_form_is_stored_as_non_bounceable(self):

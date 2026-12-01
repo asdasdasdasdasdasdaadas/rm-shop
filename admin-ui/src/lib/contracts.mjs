@@ -62,7 +62,6 @@ export async function saveSettingsPatchWith(request, patch) {
     result = await request("settings", {
       ...latest.values,
       ...rest,
-      promo_enabled: true,
     });
   }
   if (Object.keys(referral).length) {

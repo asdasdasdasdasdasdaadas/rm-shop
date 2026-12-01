@@ -20,7 +20,6 @@ from app.texts import days_text, rub_text
 from app.tg_err import fail_extra
 
 
-
 logger = logging.getLogger("rm-shop.nudge")
 NUDGE_INTERVAL = 120
 NUDGE_START_DELAY = 15
@@ -59,12 +58,6 @@ def invite_nudge_text(telegram_id: int, first_name: str | None) -> str:
     if when not in body:
         body += "\n\nАктуальные условия: " + when
     return body
-
-
-def info_nudge_text() -> str:
-    settings = get_settings()
-    price = rub_text(settings.vpn_day_price_rub)
-    return notice_text("info_nudge", price=price, story="")
 
 
 async def _deliver(bot: Bot, **kwargs) -> bool:

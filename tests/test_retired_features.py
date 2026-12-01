@@ -1,13 +1,19 @@
 import unittest
-from unittest.mock import AsyncMock, patch
+from pathlib import Path
 
-class RetiredFeaturesTest(unittest.IsolatedAsyncioTestCase):
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RetiredFeaturesTest(unittest.TestCase):
     def test_no_promo_step_in_funnel(self):
         from app import funnel_board
         self.assertNotIn('winback', funnel_board.CONDITION_IDS)
         self.assertIn('winback', funnel_board.RETIRED_CONDITIONS)
 
-    async def test_no_promo_redemption(self):
-        from app import db
-        with patch.object(db,'_pool_req',side_effect=AssertionError('Must not touch balance')):
-            with self.assertRaises(ValueError): await db.redeem_promo_code(123,'TEST')
+    def test_promo_codes_cannot_be_redeemed_or_created(self):
+        from app import admin, db, web
+        self.assertFalse(hasattr(web, 'api_promo'))
+        self.assertFalse(hasattr(db, 'redeem_promo_code'))
+        self.assertFalse(hasattr(db, 'create_promo_code'))
+        self.assertNotIn('/api/promo', (ROOT / 'webapp/cab.js').read_text())
+        self.assertTrue(hasattr(admin, 'api_promo_codes'))  # history stays readable for the export

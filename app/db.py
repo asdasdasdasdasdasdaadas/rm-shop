@@ -47,32 +47,6 @@ async def init_db() -> None:
     await _ensure_nudge_defaults()
 
 
-async def migrate_legacy_promo_codes() -> None:
-    if not get_settings().promo_enabled:
-        return
-    if (await get_kv("promo_codes_migrated_v1")) == "1":
-        return
-    settings = get_settings()
-    for code, days in settings.promo_map.items():
-        clean = str(code or "").strip().upper()
-        try:
-            day_n = int(days)
-        except (TypeError, ValueError):
-            continue
-        if not clean or day_n < 1:
-            continue
-        await _pool_req().execute(
-            """
-            INSERT INTO promo_codes (code, days, enabled)
-            VALUES ($1, $2, TRUE)
-            ON CONFLICT (code) DO NOTHING
-            """,
-            clean,
-            day_n,
-        )
-    await set_kv("promo_codes_migrated_v1", "1")
-
-
 async def close_db() -> None:
     global _pool
     if _pool is not None:
@@ -381,39 +355,6 @@ async def create_ad_link(
     raise ValueError("Не удалось подобрать код ссылки, задайте другой")
 
 
-async def ensure_story_ad_link(
-    telegram_id: int,
-    *,
-    username: str | None = None,
-    first_name: str | None = None,
-) -> dict:
-    tid = int(telegram_id)
-    slug = f"st_{tid}"
-    if len(slug) > 32:
-        slug = f"st{tid}"[:32]
-    if username:
-        title = f"Сторис @{str(username).lstrip('@')}"[:80]
-    elif first_name:
-        title = f"Сторис {first_name}"[:80]
-    else:
-        title = f"Сторис {tid}"[:80]
-    pool = _pool_req()
-    row = await pool.fetchrow(
-        """
-        INSERT INTO ad_links (slug, title, kind)
-        VALUES ($1, $2, 'story')
-        ON CONFLICT (slug) DO UPDATE SET
-            title = EXCLUDED.title,
-            kind = 'story',
-            archived_at = NULL
-        RETURNING id, slug, title, kind, clicks, created_at, archived_at
-        """,
-        slug,
-        title,
-    )
-    return dict(row)
-
-
 async def set_ad_link_spend(link_id: int, spend_rub: int | None) -> bool:
     return bool(await _pool_req().fetchval(
         "UPDATE ad_links SET spend_rub = $2 WHERE id = $1 RETURNING id", int(link_id), spend_rub))
@@ -614,79 +555,9 @@ async def story_share_stats() -> dict:
     return {"summary": dict(summary) if summary else {}, "items": [dict(r) for r in rows]}
 
 
-async def claim_referral_reward(telegram_id: int, *, require_paid: bool = True) -> int | None:
-    paid_sql = "AND COALESCE(has_paid_topup, FALSE)" if require_paid else ""
-    row = await _pool_req().fetchrow(
-        f"""
-        UPDATE users
-        SET referral_rewarded = TRUE
-        WHERE telegram_id = $1
-          AND referred_by IS NOT NULL
-          AND referral_rewarded = FALSE
-          {paid_sql}
-        RETURNING referred_by
-        """,
-        telegram_id,
-    )
-    if not row:
-        return None
-    return int(row["referred_by"])
-
-
-async def unclaim_referral_reward(telegram_id: int) -> None:
-    await _pool_req().execute(
-        "UPDATE users SET referral_rewarded = FALSE WHERE telegram_id = $1",
-        telegram_id,
-    )
-
-
-async def claim_invitee_payment_bonus(telegram_id: int) -> bool:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users
-        SET referral_invitee_bonus_at = timezone('utc', now())
-        WHERE telegram_id = $1
-          AND referred_by IS NOT NULL
-          AND referral_invitee_bonus_at IS NULL
-          AND COALESCE(has_paid_topup, FALSE)
-        RETURNING telegram_id
-        """,
-        int(telegram_id),
-    )
-    return bool(row)
-
-
-async def start_story_check(telegram_id: int) -> bool:
-    return False
-
-
-async def approve_story_reward(telegram_id: int, amount: int) -> int | None:
-    return None
-
-
-async def reject_story_check(telegram_id: int) -> bool:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users
-        SET story_pending_at = NULL
-        WHERE telegram_id = $1
-          AND story_rewarded_at IS NULL
-          AND story_pending_at IS NOT NULL
-        RETURNING telegram_id
-        """,
-        telegram_id,
-    )
-    return bool(row)
-
-
 def _mod_msg_key(kind: str, item_id: int) -> str:
     prefix = "story_mod" if kind == "story" else f"{kind}_mod"
     return f"{prefix}:{int(item_id)}"
-
-
-async def set_mod_messages(kind: str, item_id: int, items: list[dict]) -> None:
-    payload = json.dumps(items, ensure_ascii=False) if items else ""
-    await set_kv(_mod_msg_key(kind, item_id), payload)
 
 
 async def pop_mod_messages(kind: str, item_id: int) -> list[dict]:
@@ -729,53 +600,6 @@ async def pop_mod_messages(kind: str, item_id: int) -> list[dict]:
         except (KeyError, TypeError, ValueError):
             continue
     return out
-
-
-async def set_story_mod_messages(telegram_id: int, items: list[dict]) -> None:
-    await set_mod_messages("story", telegram_id, items)
-
-
-async def pop_story_mod_messages(telegram_id: int) -> list[dict]:
-    return await pop_mod_messages("story", telegram_id)
-
-
-async def payout_due_story_rewards(minutes: int, amount: int) -> list[dict]:
-    if minutes < 1 or amount <= 0:
-        return []
-    rows = await _pool_req().fetch(
-        """
-        UPDATE users
-        SET story_rewarded_at = timezone('utc', now()),
-            balance_rub = COALESCE(balance_rub, 0) + $2
-        WHERE story_rewarded_at IS NULL
-          AND story_pending_at IS NOT NULL
-          AND story_pending_at <= timezone('utc', now()) - ($1::int * INTERVAL '1 minute')
-        RETURNING telegram_id, balance_rub, first_name
-        """,
-        minutes,
-        amount,
-    )
-    return [dict(r) for r in rows]
-
-
-async def claim_story_reward(telegram_id: int, amount: int) -> int | None:
-    if amount <= 0:
-        return None
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users
-        SET story_rewarded_at = timezone('utc', now()),
-            balance_rub = COALESCE(balance_rub, 0) + $2
-        WHERE telegram_id = $1
-          AND story_rewarded_at IS NULL
-        RETURNING balance_rub
-        """,
-        telegram_id,
-        amount,
-    )
-    if not row:
-        return None
-    return int(row["balance_rub"])
 
 
 async def accept_legal(telegram_id: int) -> None:
@@ -828,20 +652,6 @@ async def set_welcome_sticker_file_id(file_id: str) -> None:
     await set_kv("welcome_sticker_file_id", str(file_id or "").strip())
 
 
-async def mark_trial_used(telegram_id: int, remnawave_id: int | None = None) -> None:
-    if remnawave_id is not None:
-        await _pool_req().execute(
-            "UPDATE users SET trial_used = TRUE, remnawave_id = $1 WHERE telegram_id = $2",
-            remnawave_id,
-            telegram_id,
-        )
-    else:
-        await _pool_req().execute(
-            "UPDATE users SET trial_used = TRUE WHERE telegram_id = $1",
-            telegram_id,
-        )
-
-
 async def claim_trial_balance(telegram_id: int, amount: int, *, signup_only: bool = False) -> int | None:
     if amount < 1:
         return None
@@ -873,14 +683,6 @@ async def claim_trial_balance(telegram_id: int, amount: int, *, signup_only: boo
     if not row:
         return None
     return int(row["balance_rub"])
-
-
-async def save_panel_id(telegram_id: int, remnawave_id: int) -> None:
-    await _pool_req().execute(
-        "UPDATE users SET remnawave_id = $1 WHERE telegram_id = $2",
-        remnawave_id,
-        telegram_id,
-    )
 
 
 async def save_panel_snapshot(telegram_id: int, panel: dict | None) -> None:
@@ -1147,35 +949,6 @@ async def save_device_subscription(remnawave_id: int, panel: dict | None) -> str
     return str(row["title"]) if row and row.get("title") else None
 
 
-async def list_devices_for_users(telegram_ids: list[int]) -> list[dict]:
-    if not telegram_ids:
-        return []
-    rows = await _pool_req().fetch(
-        "SELECT * FROM devices WHERE telegram_id = ANY($1::bigint[]) ORDER BY id",
-        telegram_ids,
-    )
-    return [dict(r) for r in rows]
-
-
-async def set_device_last_online(device_id: int, online_at) -> None:
-    await _pool_req().execute(
-        "UPDATE devices SET last_online_at = $2 WHERE id = $1",
-        device_id,
-        online_at,
-    )
-    await track_reminder_connections()
-
-
-async def list_panel_telegram_ids() -> list[int]:
-    rows = await _pool_req().fetch(
-        """
-        SELECT telegram_id FROM users
-        WHERE remnawave_id IS NOT NULL OR remnawave_uuid IS NOT NULL
-        """
-    )
-    return [int(r["telegram_id"]) for r in rows]
-
-
 async def list_panel_accounts() -> list[dict]:
     rows = await _pool_req().fetch(
         """
@@ -1198,55 +971,6 @@ async def list_panel_accounts() -> list[dict]:
         seen.add(key)
         out.append(item)
     return out
-
-
-async def save_payment(telegram_id: int, plan_code: str, stars: int, payment_id: str) -> bool:
-    try:
-        await _pool_req().execute(
-            """
-            INSERT INTO payments (telegram_id, plan_code, stars, telegram_payment_id)
-            VALUES ($1, $2, $3, $4)
-            """,
-            telegram_id,
-            plan_code,
-            stars,
-            payment_id,
-        )
-        return True
-    except asyncpg.exceptions.UniqueViolationError:
-        return False
-
-
-async def add_balance_days(telegram_id: int, days: int) -> int:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users SET balance_days = COALESCE(balance_days, 0) + $2
-        WHERE telegram_id = $1
-        RETURNING balance_days
-        """,
-        telegram_id,
-        days,
-    )
-    return int(row["balance_days"]) if row else 0
-
-
-async def credit_referral_rub(telegram_id: int, amount: int) -> int:
-    if amount < 1:
-        local = await get_user(telegram_id)
-        return int((local or {}).get("balance_rub") or 0)
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users SET
-            balance_rub = COALESCE(balance_rub, 0) + $2,
-            referral_earned = COALESCE(referral_earned, 0) + $2,
-            low_balance_notified_at = NULL
-        WHERE telegram_id = $1
-        RETURNING balance_rub
-        """,
-        telegram_id,
-        amount,
-    )
-    return int(row["balance_rub"]) if row else 0
 
 
 async def ensure_referral_earned(telegram_id: int, amount: int) -> int:
@@ -1370,67 +1094,6 @@ async def referral_stats(telegram_id: int) -> dict:
         "invited": int(row["invited"] or 0),
         "rewarded": int(row["rewarded"] or 0),
     }
-
-
-async def create_referral_payout(telegram_id: int, amount: int, details: str) -> dict | None:
-    if amount < 1:
-        return None
-    note = (details or "").strip()
-    pool = _pool_req()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            user = await conn.fetchrow(
-                """
-                SELECT
-                    COALESCE(balance_rub, 0)::int AS balance_rub,
-                    COALESCE(referral_earned, 0)::int AS referral_earned,
-                    COALESCE(referral_withdrawn, 0)::int AS referral_withdrawn
-                FROM users
-                WHERE telegram_id = $1
-                FOR UPDATE
-                """,
-                telegram_id,
-            )
-            if not user:
-                return None
-            exists = await conn.fetchval(
-                """
-                SELECT 1 FROM referral_payouts
-                WHERE telegram_id = $1 AND status = 'pending'
-                """,
-                telegram_id,
-            )
-            if exists:
-                return None
-            leftover = max(
-                0,
-                int(user["referral_earned"]) - int(user["referral_withdrawn"]),
-            )
-            available = min(int(user["balance_rub"]), leftover)
-            if available < amount:
-                return None
-            spent = await conn.fetchrow(
-                """
-                UPDATE users SET balance_rub = balance_rub - $2
-                WHERE telegram_id = $1 AND COALESCE(balance_rub, 0) >= $2
-                RETURNING balance_rub
-                """,
-                telegram_id,
-                amount,
-            )
-            if not spent:
-                return None
-            row = await conn.fetchrow(
-                """
-                INSERT INTO referral_payouts (telegram_id, amount, details, status)
-                VALUES ($1, $2, $3, 'pending')
-                RETURNING *
-                """,
-                telegram_id,
-                amount,
-                note,
-            )
-    return _jsonable(dict(row)) if row else None
 
 
 async def get_referral_payout(payout_id: int) -> dict | None:
@@ -1592,13 +1255,14 @@ async def claim_low_balance_notice(telegram_id: int) -> bool:
     return row is not None
 
 
-async def mark_paid_topup(telegram_id: int) -> None:
-    await _pool_req().execute(
+async def mark_paid_topup(telegram_id: int, conn=None) -> None:
+    """Mark a paid top-up; re-arm the balance-ending notice only when the new balance covers a day per device."""
+    await (conn or _pool_req()).execute(
         """UPDATE users SET has_paid_topup = TRUE, checkout_started_at = NULL, first_paid_at = COALESCE(first_paid_at, NOW()),
         trial_end_nudge_at=CASE WHEN COALESCE(balance_rub,0) > $2 * GREATEST(1,
           (SELECT COUNT(*) FROM devices WHERE telegram_id=$1 AND COALESCE(kind,'') <> 'router'))
           THEN NULL ELSE trial_end_nudge_at END WHERE telegram_id = $1""",
-        telegram_id, max(1,get_settings().vpn_day_price_rub),
+        telegram_id, max(1, get_settings().vpn_day_price_rub),
     )
 
 
@@ -2024,18 +1688,6 @@ async def restore_device_billed(device_id: int, previous: tuple | None) -> None:
         "UPDATE devices SET last_billed_at = $2, last_billed_on = $3 WHERE id = $1", int(device_id), prev_at, prev_on)
 
 
-async def spend_balance_day(telegram_id: int) -> bool:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users SET balance_days = balance_days - 1
-        WHERE telegram_id = $1 AND balance_days >= 1
-        RETURNING telegram_id
-        """,
-        telegram_id,
-    )
-    return row is not None
-
-
 async def list_devices(telegram_id: int) -> list[dict]:
     rows = await _pool_req().fetch(
         """
@@ -2159,27 +1811,6 @@ async def get_router_device(telegram_id: int) -> dict | None:
         telegram_id,
     )
     return _as_dict(row)
-
-
-async def extend_router_expire(telegram_id: int, days: int) -> datetime | None:
-    n = max(1, int(days or 0))
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users
-        SET router_expire_at =
-            GREATEST(
-                COALESCE(router_expire_at, timezone('utc', now())),
-                timezone('utc', now())
-            ) + ($2::int * INTERVAL '1 day')
-        WHERE telegram_id = $1
-        RETURNING router_expire_at
-        """,
-        telegram_id,
-        n,
-    )
-    if not row:
-        return None
-    return row["router_expire_at"]
 
 
 async def list_router_devices() -> list[dict]:
@@ -2328,10 +1959,6 @@ async def devices_to_retry_disable() -> list[dict]:
         """
     )
     return [dict(r) for r in rows]
-
-
-async def mark_device_billed(device_id: int) -> None:
-    await mark_devices_billed([device_id])
 
 
 async def mark_devices_billed(
@@ -2508,31 +2135,6 @@ async def claim_order_fail_notice(order_id: str) -> bool:
     return bool(row)
 
 
-async def mark_order_paid(order_id: str) -> bool:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE pay_orders SET status = 'granted', paid_at = NOW()
-        WHERE order_id = $1 AND status <> 'granted'
-        RETURNING order_id
-        """,
-        order_id,
-    )
-    return row is not None
-
-
-_PROMO_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,31}$")
-_PROMO_GEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-
-def normalize_promo_code(raw: str) -> str:
-    return str(raw or "").strip().upper().replace(" ", "")
-
-
-def generate_promo_code() -> str:
-    chunk = lambda n: "".join(secrets.choice(_PROMO_GEN_ALPHABET) for _ in range(n))
-    return f"{chunk(4)}-{chunk(4)}-{chunk(4)}"
-
-
 async def list_promo_codes(*, include_archived: bool = False) -> list[dict]:
     rows = await _pool_req().fetch(
         """
@@ -2545,176 +2147,6 @@ async def list_promo_codes(*, include_archived: bool = False) -> list[dict]:
         bool(include_archived),
     )
     return [dict(r) for r in rows]
-
-
-async def create_promo_code(
-    *,
-    code: str = "",
-    days: int,
-    max_uses: int | None = None,
-    expires_at: datetime | None = None,
-    enabled: bool = True,
-) -> dict:
-    day_n = int(days)
-    if day_n < 1 or day_n > 3650:
-        raise ValueError("Дни: от 1 до 3650")
-    if max_uses is not None:
-        max_uses = int(max_uses)
-        if max_uses < 1:
-            raise ValueError("Лимит активаций должен быть больше нуля")
-    clean = normalize_promo_code(code)
-    pool = _pool_req()
-    for _ in range(8):
-        if not clean:
-            clean = generate_promo_code()
-        if not _PROMO_CODE_RE.fullmatch(clean):
-            raise ValueError("Код: латиница, цифры, _ и -, от 2 до 32 знаков")
-        try:
-            row = await pool.fetchrow(
-                """
-                INSERT INTO promo_codes (code, days, max_uses, expires_at, enabled)
-                VALUES ($1, $2, $3, $4, $5)
-                RETURNING id, code, days, max_uses, used_count, enabled, expires_at, created_at, archived_at
-                """,
-                clean,
-                day_n,
-                max_uses,
-                expires_at,
-                bool(enabled),
-            )
-            return dict(row)
-        except asyncpg.exceptions.UniqueViolationError:
-            if code:
-                raise ValueError("Такой промокод уже есть") from None
-            clean = ""
-            continue
-    raise ValueError("Не удалось подобрать код")
-
-
-async def update_promo_code(
-    promo_id: int,
-    *,
-    days: int | None = None,
-    max_uses: int | None = ...,
-    expires_at: datetime | None = ...,
-    enabled: bool | None = None,
-) -> dict | None:
-    row = await _pool_req().fetchrow(
-        "SELECT * FROM promo_codes WHERE id = $1 AND archived_at IS NULL",
-        int(promo_id),
-    )
-    if not row:
-        return None
-    if row.get('recipient_telegram_id') is not None:
-        raise ValueError("Условия персонального подарка зафиксированы при отправке. Его можно отправить в архив.")
-    next_days = int(row["days"] if days is None else days)
-    if next_days < 1 or next_days > 3650:
-        raise ValueError("Дни: от 1 до 3650")
-    if max_uses is ...:
-        next_max = row["max_uses"]
-    elif max_uses is None:
-        next_max = None
-    else:
-        next_max = int(max_uses)
-        if next_max < 1:
-            raise ValueError("Лимит активаций должен быть больше нуля")
-        if next_max < int(row["used_count"] or 0):
-            raise ValueError("Лимит не может быть меньше уже использованных")
-    if expires_at is ...:
-        next_exp = row["expires_at"]
-    else:
-        next_exp = expires_at
-    next_enabled = bool(row["enabled"] if enabled is None else enabled)
-    updated = await _pool_req().fetchrow(
-        """
-        UPDATE promo_codes
-        SET days = $2,
-            max_uses = $3,
-            expires_at = $4,
-            enabled = $5
-        WHERE id = $1 AND archived_at IS NULL
-        RETURNING id, code, days, max_uses, used_count, enabled, expires_at, created_at, archived_at
-        """,
-        int(promo_id),
-        next_days,
-        next_max,
-        next_exp,
-        next_enabled,
-    )
-    return dict(updated) if updated else None
-
-
-async def archive_promo_code(promo_id: int) -> bool:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE promo_codes
-        SET archived_at = timezone('utc', now()), enabled = FALSE
-        WHERE id = $1 AND archived_at IS NULL
-        RETURNING id
-        """,
-        int(promo_id),
-    )
-    return bool(row)
-
-
-async def redeem_promo_code(telegram_id: int, code: str) -> dict:
-    if not get_settings().promo_enabled:
-        raise ValueError("Промокоды больше не используются")
-    """Consume the code and credit the balance in the same transaction."""
-    clean = normalize_promo_code(code)
-    if not clean:
-        raise ValueError("Промокод не найден")
-    async with _pool_req().acquire() as conn:
-        async with conn.transaction():
-            user = await conn.fetchrow('SELECT balance_rub FROM users WHERE telegram_id=$1 FOR UPDATE',telegram_id)
-            if not user:
-                raise ValueError("Пользователь не найден")
-            row = await conn.fetchrow("""SELECT p.*,p.expires_at <= NOW() AS expired,
-                p.recipient_telegram_id AS recipient_id,w.gift_rub,w.device_count,w.id AS offer_id
-                FROM promo_codes p LEFT JOIN winback_offers w ON w.promo_id=p.id
-                WHERE p.code=$1 FOR UPDATE OF p""",clean)
-            if not row or row['archived_at'] is not None:
-                raise ValueError("Промокод не найден")
-            if row['recipient_id'] is not None and int(row['recipient_id']) != telegram_id:
-                raise ValueError("Этот промокод предназначен другому пользователю")
-            if row['recipient_id'] is not None and row['offer_id'] is None:
-                raise ValueError("Промокод больше недоступен")
-            if not row['enabled']:
-                raise ValueError("Промокод выключен")
-            if row['expired']:
-                raise ValueError("Срок промокода истёк")
-            if row['max_uses'] is not None and row['used_count'] >= row['max_uses']:
-                raise ValueError("Лимит активаций исчерпан")
-            taken = await conn.fetchval("""INSERT INTO promo_uses(telegram_id,code) VALUES ($1,$2)
-                ON CONFLICT DO NOTHING RETURNING code""",telegram_id,clean)
-            if not taken:
-                raise ValueError("Промокод уже использован")
-            days = int(row['days'])
-            debt = max(0,-int(user['balance_rub'] or 0)) if row['recipient_id'] is not None else 0
-            gift = int(row['gift_rub']) if row['recipient_id'] is not None else days*max(1,get_settings().vpn_day_price_rub)
-            amount = gift+debt
-            if row['offer_id'] is not None:
-                await conn.execute("UPDATE winback_offers SET activated_at=NOW(),debt_repaid_rub=$2 WHERE id=$1",row['offer_id'],debt)
-            balance = await conn.fetchval("""UPDATE users SET balance_rub=COALESCE(balance_rub,0)+$2,
-                low_balance_notified_at=NULL,trial_end_nudge_at=NULL WHERE telegram_id=$1 RETURNING balance_rub""",telegram_id,amount)
-            await conn.execute('UPDATE promo_codes SET used_count=used_count+1 WHERE id=$1',row['id'])
-            await conn.execute("""INSERT INTO billing_events(telegram_id,kind,source,amount,balance_after,note)
-                VALUES($1,'promo','user',$2,$3,$4)""",telegram_id,amount,balance,
-                f"Промокод {clean}: подарок {gift} ₽, погашение минуса {debt} ₽")
-            return {'days':days,'credited_rub':amount,'balance_rub':int(balance),
-                    'gift_rub':gift,'debt_repaid_rub':debt,'device_count':row['device_count']}
-
-
-async def claim_promo_code(telegram_id: int, code: str) -> int:
-    return (await redeem_promo_code(telegram_id, code))['days']
-
-
-async def use_promo(telegram_id: int, code: str) -> bool:
-    try:
-        await claim_promo_code(telegram_id, code)
-        return True
-    except ValueError:
-        return False
 
 
 def _jsonable(row: dict) -> dict:
@@ -4099,31 +3531,6 @@ async def reset_trial(telegram_id: int) -> bool:
     return result == "UPDATE 1"
 
 
-async def list_due_story_nudges(limit: int = 80, skip_ids: list[int] | None = None) -> list[dict]:
-    skip = [int(x) for x in (skip_ids or [])]
-    rows = await _pool_req().fetch(
-        """
-        SELECT u.telegram_id, u.first_name
-        FROM users u
-        WHERE u.story_nudge_sent_at IS NULL
-          AND u.blocked_at IS NULL
-          AND u.story_rewarded_at IS NULL
-          AND u.story_pending_at IS NULL
-          AND u.first_online_at IS NOT NULL
-          AND EXISTS (
-              SELECT 1 FROM devices d
-              WHERE d.telegram_id = u.telegram_id
-          )
-          AND NOT (u.telegram_id = ANY($2::bigint[]))
-        ORDER BY u.created_at
-        LIMIT $1
-        """,
-        int(limit),
-        skip,
-    )
-    return [dict(r) for r in rows]
-
-
 async def mark_nudge_sent(telegram_id: int, kind: str) -> None:
     col = {
         "trial": "trial_nudge_sent_at",
@@ -4138,40 +3545,6 @@ async def mark_nudge_sent(telegram_id: int, kind: str) -> None:
         UPDATE users
         SET {col} = timezone('utc', now())
         WHERE telegram_id = $1 AND {col} IS NULL
-        """,
-        int(telegram_id),
-    )
-
-
-async def take_story_nudge(telegram_id: int) -> dict | None:
-    row = await _pool_req().fetchrow(
-        """
-        UPDATE users
-        SET story_nudge_sent_at = timezone('utc', now())
-        WHERE telegram_id = $1
-          AND story_nudge_sent_at IS NULL
-          AND blocked_at IS NULL
-          AND story_rewarded_at IS NULL
-          AND story_pending_at IS NULL
-          AND first_online_at IS NOT NULL
-          AND EXISTS (
-              SELECT 1 FROM devices d
-              WHERE d.telegram_id = users.telegram_id
-          )
-        RETURNING telegram_id, first_name
-        """,
-        int(telegram_id),
-    )
-    return dict(row) if row else None
-
-
-async def restore_story_nudge(telegram_id: int) -> None:
-    await _pool_req().execute(
-        """
-        UPDATE users
-        SET story_nudge_sent_at = NULL
-        WHERE telegram_id = $1
-          AND story_rewarded_at IS NULL
         """,
         int(telegram_id),
     )
@@ -4213,49 +3586,6 @@ async def restore_first_device_thanks(telegram_id: int) -> None:
             first_device_thanks_sent_at = NULL
         WHERE telegram_id = $1
           AND first_device_thanks_sent_at IS NOT NULL
-        """,
-        int(telegram_id),
-    )
-
-
-async def list_due_legal_nudges(limit: int = 80, skip_ids: list[int] | None = None) -> list[dict]:
-    skip = [int(x) for x in (skip_ids or [])]
-    rows = await _pool_req().fetch(
-        """
-        SELECT u.telegram_id, u.first_name, COALESCE(u.legal_nudge_count, 0) AS legal_nudge_count
-        FROM users u
-        WHERE u.blocked_at IS NULL
-          AND u.accepted_legal_at IS NULL
-          AND COALESCE(u.legal_nudge_count, 0) < 3
-          AND NOT (u.telegram_id = ANY($2::bigint[]))
-          AND (
-            (
-              COALESCE(u.legal_nudge_count, 0) = 0
-              AND u.created_at <= timezone('utc', now()) - INTERVAL '30 minutes'
-              AND u.created_at > timezone('utc', now()) - INTERVAL '36 hours'
-            )
-            OR (
-              COALESCE(u.legal_nudge_count, 0) IN (1, 2)
-              AND u.legal_nudge_at IS NOT NULL
-              AND u.legal_nudge_at <= timezone('utc', now()) - INTERVAL '24 hours'
-            )
-          )
-        ORDER BY u.created_at
-        LIMIT $1
-        """,
-        int(limit),
-        skip,
-    )
-    return [dict(r) for r in rows]
-
-
-async def mark_legal_nudge_sent(telegram_id: int) -> None:
-    await _pool_req().execute(
-        """
-        UPDATE users
-        SET legal_nudge_count = LEAST(COALESCE(legal_nudge_count, 0) + 1, 3),
-            legal_nudge_at = timezone('utc', now())
-        WHERE telegram_id = $1
         """,
         int(telegram_id),
     )
@@ -4319,17 +3649,6 @@ async def list_due_trial_end_nudges(
     return [dict(r) for r in rows]
 
 
-async def mark_trial_end_nudge_sent(telegram_id: int) -> None:
-    await _pool_req().execute(
-        """
-        UPDATE users
-        SET trial_end_nudge_at = timezone('utc', now())
-        WHERE telegram_id = $1 AND trial_end_nudge_at IS NULL
-        """,
-        int(telegram_id),
-    )
-
-
 # «Спящие»: never online and never paid, and the funnel had its three weeks (sleep_at: an old «Пока не нужен»
 # answer from the retired survey). A device added or a checkout started in the last week wakes them.
 # Automatic messages skip them, broadcasts too, except announcements and the «Спящие» audience.
@@ -4339,10 +3658,6 @@ SLEEPER = """(u.first_online_at IS NULL AND NOT COALESCE(u.has_paid_topup, FALSE
     AND (u.checkout_started_at IS NULL OR u.checkout_started_at < NOW() - INTERVAL '7 days')
     AND NOT EXISTS (SELECT 1 FROM devices sd WHERE sd.telegram_id = u.telegram_id
                     AND sd.created_at > NOW() - INTERVAL '7 days'))"""
-_NEVER_ONLINE_DEVICE = """EXISTS (SELECT 1 FROM devices d WHERE d.telegram_id = u.telegram_id AND COALESCE(d.kind,'') <> 'router')
-        AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.telegram_id = u.telegram_id AND COALESCE(d.kind,'') <> 'router'
-            AND (d.last_online_at IS NOT NULL OR d.legacy_last_online_at IS NOT NULL
-                 OR COALESCE(d.lifetime_traffic_bytes,0) > 0 OR COALESCE(d.used_traffic_bytes,0) > 0))"""
 
 # Who a broadcast goes to. Each is a condition on users u; {price} is the day price of one device.
 _LIVE_DEVICE = "d.telegram_id = u.telegram_id AND COALESCE(d.kind,'') <> 'router'"
@@ -4975,39 +4290,6 @@ async def user_billing_history(telegram_id: int, *, days: int = 7) -> list[dict]
         if item.get("kind") in ("topup", "router") and settings.plan_by_code(str(item.get("note") or "")):
             item["note"] = None
     return items
-
-
-async def admin_list_reports(
-    limit: int, offset: int, extra: dict | None = None
-) -> tuple[list[dict], int]:
-    pool = _pool_req()
-    extra = extra or {}
-    clauses: list[str] = []
-    args: list = []
-    status = str(extra.get("status") or "").strip()
-    if status == "empty":
-        clauses.append("(panel_status IS NULL OR panel_status = '')")
-    elif status:
-        args.append(status)
-        clauses.append(f"panel_status = ${len(args)}")
-    from_d = str(extra.get("from") or "").strip()
-    to_d = str(extra.get("to") or "").strip()
-    if from_d:
-        args.append(from_d)
-        clauses.append(f"created_at >= ${len(args)}::date")
-    if to_d:
-        args.append(to_d)
-        clauses.append(f"created_at < (${len(args)}::date + INTERVAL '1 day')")
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    total = await pool.fetchval(f"SELECT COUNT(*)::int FROM vpn_reports {where}", *args)
-    n = len(args)
-    rows = await pool.fetch(
-        f"SELECT * FROM vpn_reports {where} ORDER BY created_at DESC LIMIT ${n + 1} OFFSET ${n + 2}",
-        *args,
-        limit,
-        offset,
-    )
-    return [_jsonable(dict(r)) for r in rows], int(total or 0)
 
 
 def _message_log_filters(query: str, extra: dict | None = None) -> tuple[list[str], list]:
@@ -5969,10 +5251,7 @@ async def credit_payment_once(telegram_id: int, plan_code: str, payment_key: str
             else:
                 after = await conn.fetchval('''UPDATE users SET balance_rub=COALESCE(balance_rub,0)+$2,
                     low_balance_notified_at=NULL WHERE telegram_id=$1 RETURNING balance_rub''',telegram_id,amount)
-            await conn.execute('''UPDATE users SET has_paid_topup=TRUE,checkout_started_at=NULL,first_paid_at=COALESCE(first_paid_at,NOW()),
-                trial_end_nudge_at=CASE WHEN COALESCE(balance_rub,0) > $2 * GREATEST(1,
-                  (SELECT COUNT(*) FROM devices WHERE telegram_id=$1 AND COALESCE(kind,'') <> 'router'))
-                  THEN NULL ELSE trial_end_nudge_at END WHERE telegram_id=$1''', telegram_id,max(1,settings.vpn_day_price_rub))
+            await mark_paid_topup(telegram_id, conn)
             await conn.execute('''INSERT INTO billing_events (telegram_id,kind,source,amount,balance_after,note)
                 VALUES ($1,$2,'pay',$3,$4,$5)''',telegram_id,'router' if router_days else 'topup',amount,after,plan_code)
             if first_bonus:
@@ -6083,22 +5362,6 @@ async def credit_invitee_bonus_once(telegram_id: int, amount: int) -> int | None
             return int(after)
 
 
-async def queue_connection_complaint(conn, telegram_id: int) -> None:
-    """Called with the user row locked; keep repeated complaints in one support ticket."""
-    ticket_id = await conn.fetchval("SELECT id FROM tickets WHERE telegram_id=$1 AND status<>'closed' ORDER BY id DESC LIMIT 1", telegram_id)
-    if ticket_id is None:
-        ticket_id = await conn.fetchval("""INSERT INTO tickets (telegram_id,username,first_name,status)
-            SELECT telegram_id,username,first_name,'open' FROM users WHERE telegram_id=$1
-            ON CONFLICT DO NOTHING RETURNING id""", telegram_id)
-        if ticket_id is None:
-            ticket_id = await conn.fetchval("SELECT id FROM tickets WHERE telegram_id=$1 AND status<>'closed' LIMIT 1", telegram_id)
-    await conn.execute("""INSERT INTO ticket_messages (ticket_id,author,body)
-        SELECT $1,'user',$2 WHERE NOT EXISTS (
-            SELECT 1 FROM ticket_messages WHERE ticket_id=$1 AND body=$2)""", ticket_id,
-        'Нужна помощь с подключением: пользователь нажал «Не заработало». Подробности пока не указаны.')
-    await conn.execute("UPDATE tickets SET status='open',last_message_at=NOW() WHERE id=$1", ticket_id)
-
-
 def is_marketing_message(kind: str) -> bool:
     return kind == 'broadcast' or (
         kind.startswith('nudge_') and kind not in {'nudge_payment', 'nudge_trial_end'})
@@ -6173,18 +5436,6 @@ async def marketing_suppressed_ids() -> list[int]:
             AND (m.kind='broadcast' OR (m.kind LIKE 'nudge_%' AND m.kind NOT IN ('nudge_payment','nudge_trial_end')))
             AND m.created_at > NOW()-INTERVAL '7 days') >= 3''')
     return [int(row['telegram_id']) for row in rows]
-
-
-async def backfill_balance_exhaustion() -> None:
-    # A historical crossing after the latest positive balance is reliable evidence.
-    # Without history we start observing now instead of inventing an old date.
-    await _pool_req().execute('''UPDATE users u SET balance_exhausted_at=COALESCE(
-        (SELECT MIN(e.created_at) FROM billing_events e WHERE e.telegram_id=u.telegram_id
-            AND e.balance_after <= 0 AND e.created_at >= COALESCE(
-                (SELECT MAX(p.created_at) FROM billing_events p WHERE p.telegram_id=u.telegram_id AND p.balance_after > 0),u.created_at)),
-        NOW()) WHERE u.balance_rub <= 0 AND u.balance_exhausted_at IS NULL
-        AND (u.trial_used OR u.has_paid_topup OR EXISTS (SELECT 1 FROM billing_events b
-            WHERE b.telegram_id=u.telegram_id AND b.kind='charge' AND b.amount < 0))''')
 
 
 async def admin_winback_statistics(days: int = 30, page: int = 1) -> dict:

@@ -25,7 +25,6 @@ from app.remnawave import (
 )
 from app.trust import collect_due_trusts
 from app.notices import notice_text
-from app.keyboards import payment_nudge_keyboard
 from app.reminder_tracking import send_reminder
 from app.texts import rub_text
 from app.tg_err import fail_extra

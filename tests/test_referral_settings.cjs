@@ -7,8 +7,8 @@ test('referral settings use isolated endpoint and preserve unrelated settings',a
 });
 test('settings save merges only edited fields into fresh server snapshot',async()=>{
  const {saveSettingsPatchWith}=await modulePromise;
- const result=await saveSettingsPatchWith(async(path,body)=>body?{values:body}:{values:{brand_name:'Old',router_rub:590,promo_enabled:false}},{brand_name:'New'});
- assert.equal(result.values.router_rub,590);assert.equal(result.values.brand_name,'New');assert.equal(result.values.promo_enabled,true);
+ const result=await saveSettingsPatchWith(async(path,body)=>body?{values:body}:{values:{brand_name:'Old',router_rub:590}},{brand_name:'New'});
+ assert.equal(result.values.router_rub,590);assert.equal(result.values.brand_name,'New');
 });
 test('failed settings save is propagated, never reported as success',async()=>{
  const {saveSettingsPatchWith}=await modulePromise;

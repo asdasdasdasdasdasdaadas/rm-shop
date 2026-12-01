@@ -3,7 +3,6 @@ from app.config import get_settings
 
 # The friend gets it on reaching the bot's main menu; the inviter once the friend first connects VPN.
 REFERRAL_BONUS_RUB = 50
-REFERRAL_REWARD_LABEL = "другу 50 ₽ сразу, вам 50 ₽, когда друг подключит VPN"
 
 
 def referral_terms(settings=None) -> dict[str, str]:
