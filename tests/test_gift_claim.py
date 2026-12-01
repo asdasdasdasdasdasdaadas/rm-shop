@@ -1,4 +1,4 @@
-"""Only explicit cabinet acceptance may credit the gift."""
+"""Only explicit cabinet acceptance may give the free week."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -16,10 +16,10 @@ class GiftClaimTest(unittest.IsolatedAsyncioTestCase):
              patch.object(profile, 'trial_is_available', return_value=True), \
              patch.object(profile, 'back_profile_keyboard', return_value=None), \
              patch.object(profile.db, 'get_user', AsyncMock(return_value={'trial_used': False, 'bot_started_at': '2026-09-18'})), \
-             patch.object(profile.db, 'claim_trial_balance', AsyncMock()) as grant:
+             patch.object(profile.db, 'claim_trial_week', AsyncMock()) as grant:
             await profile.activate_trial(cb, AsyncMock())
             grant.assert_not_awaited()
-            self.assertIn('Принять подарок', cb.message.edit_text.call_args.args[0])
+            self.assertIn('«Подключить»', cb.message.edit_text.call_args.args[0])
 
     async def test_cabinet_claim_credits_once_even_with_concurrent_requests(self):
         request = SimpleNamespace(app={'rw': AsyncMock()})
@@ -27,13 +27,17 @@ class GiftClaimTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(web, '_require_tg', AsyncMock(return_value=(123, None))), \
              patch.object(web, 'get_settings', return_value=settings), \
              patch.object(web, 'trial_is_available', return_value=True), \
-             patch.object(web, 'trial_grant_rub', return_value=18), \
+             patch('app.gift_test.gift_days', AsyncMock(return_value=7)), \
+             patch('app.gift_test.mark_granted', AsyncMock()), \
              patch.object(web.db, 'get_user', AsyncMock(return_value={'trial_used': False, 'bot_started_at': '2026-09-18'})), \
-             patch.object(web.db, 'claim_trial_balance', AsyncMock(side_effect=[18, None])) as grant, \
+             patch.object(web.db, 'claim_trial_week', AsyncMock(side_effect=[
+                 {'trial_week_days': 7, 'trial_until': None, 'trial_waiting_connection': True, 'balance_rub': 0}, None])) as grant, \
              patch.object(web.db, 'log_billing_event', AsyncMock()) as log:
             first = await web.api_trial(request)
             second = await web.api_trial(request)
             self.assertEqual(first.status, 200)
+            self.assertEqual(grant.await_args_list[0].args, (123, 7))
+            self.assertEqual(log.call_args.kwargs['amount'], 0)
             self.assertEqual(second.status, 400)
             self.assertEqual(grant.await_count, 2)
             log.assert_awaited_once()
@@ -46,7 +50,7 @@ class GiftClaimTest(unittest.IsolatedAsyncioTestCase):
                  patch.object(web, '_require_tg', AsyncMock(return_value=(123, None))), \
                  patch.object(web, 'get_settings', return_value=SimpleNamespace()), \
                  patch.object(web.db, 'get_user', AsyncMock(return_value=local)), \
-                 patch.object(web.db, 'claim_trial_balance', AsyncMock()) as grant:
+                 patch.object(web.db, 'claim_trial_week', AsyncMock()) as grant:
                 response = await web.api_trial(request)
                 self.assertEqual(response.status, 403)
                 grant.assert_not_awaited()

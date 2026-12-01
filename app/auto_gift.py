@@ -62,23 +62,19 @@ async def arm_of(telegram_id: int, local: dict | None) -> str | None:
 async def grant_if_auto(telegram_id: int) -> int | None:
     """In the «auto» group: credit the start gift now. Returns the new balance, or None when nothing was given."""
     from app import runtime
-    from app.referrals import trial_grant_rub, trial_is_available
+    from app.referrals import trial_is_available
     try:
         local = await db.get_user(telegram_id)
         if not trial_is_available(local) or await arm_of(telegram_id, local) != "auto":
             return None
-        from app import gift_test
+        from app import trial_week
         async with runtime.panel_cron_lock():
-            amount = await gift_test.gift_rub(telegram_id, local) if trial_grant_rub() else 0
-            after = await db.claim_trial_balance(telegram_id, amount)
-            if after is None:
+            row = await trial_week.claim(telegram_id, local, source="auto")
+            if row is None:
                 return None
-            await gift_test.mark_granted(telegram_id)
-            await db.log_billing_event(telegram_id, "trial", source="auto", amount=amount, balance_after=after,
-                                       note="Подарок сразу на балансе (A/B-тест)")
             await db._pool_req().execute(
                 "UPDATE auto_gift_arms SET granted_at=NOW() WHERE telegram_id=$1", int(telegram_id))
-        return after
+        return int(row.get("balance_rub") or 0)
     except Exception:
         logger.exception("Подарок сразу не начислился %s", telegram_id)
         return None
@@ -87,9 +83,8 @@ async def grant_if_auto(telegram_id: int) -> int | None:
 def granted_text(gift_days: int | None = None) -> str:
     from app.config import get_settings
     from app.texts import days_text
-    days = days_text(gift_days if gift_days is not None else get_settings().trial_days)
-    return (f"🎁 <b>Подарок уже на балансе: {days} VPN.</b>\n\n"
-            "Подключите устройство — дни начнут тратиться только после первого подключения.")
+    from app.trial_week import granted_text as week_text
+    return week_text(gift_days if gift_days is not None else int(get_settings().trial_days or 0))
 
 
 RESULTS_SQL = f"""

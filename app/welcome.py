@@ -167,9 +167,9 @@ def card_text(settings, *, granted: bool, trial_on: bool, referral_bonus: bool, 
         price = max(1, int(getattr(settings, "vpn_day_price_rub", 6) or 6))
         lines.append(f"{_ic('pay', '💰')} {price} ₽ в день за устройство — без подписки, только за дни с VPN")
     if granted:
-        lines.append(f"{_ic('gift', '🎁')} Подарок уже на балансе: {days} бесплатно")
+        lines.append(f"{_ic('gift', '🎁')} {days[0].upper() + days[1:]} бесплатно — начнутся с первого подключения")
     elif trial_on:
-        lines.append(f"{_ic('gift', '🎁')} {days[0].upper() + days[1:]} бесплатно — подарок ждёт")
+        lines.append(f"{_ic('gift', '🎁')} {days[0].upper() + days[1:]} бесплатно на всех устройствах — без карты")
     if referral_bonus:
         lines += ["", "Вы пришли по ссылке друга — откройте главное меню, и мы сразу начислим вам 50 ₽."]
     lines += ["", "Нажмите кнопку — подключение займёт минуту 👇", _legal(settings)]
@@ -207,7 +207,7 @@ def _footer(settings, *, after_gift: bool) -> str:
     bits = []
     if getattr(settings, "welcome_tariff_enabled", True):
         price = max(1, int(getattr(settings, "vpn_day_price_rub", 6) or 6))
-        bits.append(f"{price} ₽ в день за устройство{' после подарка' if after_gift else ''} · без подписки")
+        bits.append(f"{price} ₽ в день за устройство{' после пробных дней' if after_gift else ''} · без подписки")
     offer = escape(str(getattr(settings, "legal_offer_url", "") or ""), quote=True)
     privacy = escape(str(getattr(settings, "legal_privacy_url", "") or ""), quote=True)
     legal = f'продолжая, вы принимаете <a href="{offer}">оферту</a> и <a href="{privacy}">политику конфиденциальности</a>'
@@ -248,7 +248,7 @@ async def send_welcome_continuation(message: Message, telegram_id: int, *, in_ch
     else:
         kb = onboarding_keyboard(gift=trial_on and granted is None)
         first = kb.inline_keyboard[0][0].model_copy(update={
-            "text": "🎁 Забрать подарок и подключиться" if trial_on and granted is None else "Подключить VPN",
+            "text": "🎁 Начать пробную неделю" if trial_on and granted is None else "Подключить VPN",
             "style": "success"})
         rows = [[first]]  # one action: help is a tap away inside the cabinet
         if referral_bonus:

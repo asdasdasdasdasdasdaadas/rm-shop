@@ -211,7 +211,9 @@ async def get_user_by_username(username: str) -> dict | None:
 async def activate_connected_trial(telegram_id: int) -> None:
     async with _pool_req().acquire() as conn:
         async with conn.transaction():
-            activated = await conn.fetchval("""UPDATE users SET trial_waiting_connection=FALSE
+            activated = await conn.fetchval("""UPDATE users SET trial_waiting_connection=FALSE,
+                    trial_until=CASE WHEN trial_week_days IS NOT NULL AND trial_until IS NULL
+                        THEN NOW() + trial_week_days * INTERVAL '1 day' ELSE trial_until END
                 WHERE telegram_id=$1 AND trial_waiting_connection AND first_online_at IS NOT NULL
                 RETURNING telegram_id""", telegram_id)
             if activated:
@@ -652,6 +654,10 @@ async def set_welcome_sticker_file_id(file_id: str) -> None:
     await set_kv("welcome_sticker_file_id", str(file_id or "").strip())
 
 
+# The free week is running: devices are on without a charge (app/trial_week.py).
+TRIAL_ON = "COALESCE(u.trial_until > NOW(), FALSE)"
+
+
 async def claim_trial_balance(telegram_id: int, amount: int, *, signup_only: bool = False) -> int | None:
     if amount < 1:
         return None
@@ -683,6 +689,53 @@ async def claim_trial_balance(telegram_id: int, amount: int, *, signup_only: boo
     if not row:
         return None
     return int(row["balance_rub"])
+
+
+async def claim_trial_week(telegram_id: int, days: int) -> dict | None:
+    """Take the free week (app/trial_week.py): nothing on the balance; the week starts at the first connection,
+    or now for someone who has already been online. None when the gift was already taken."""
+    if int(days) < 1:
+        return None
+    row = await _pool_req().fetchrow(
+        """
+        UPDATE users SET
+            trial_used = TRUE,
+            gift_claimed_at = NOW(),
+            trial_week_days = $2::int,
+            trial_waiting_connection = first_online_at IS NULL,
+            trial_until = CASE WHEN first_online_at IS NULL THEN NULL ELSE NOW() + $2::int * INTERVAL '1 day' END,
+            low_balance_notified_at = NULL
+        WHERE telegram_id = $1
+          AND trial_used = FALSE
+        RETURNING trial_week_days, trial_until, trial_waiting_connection, COALESCE(balance_rub, 0) AS balance_rub
+        """,
+        telegram_id,
+        int(days),
+    )
+    return dict(row) if row else None
+
+
+async def clamp_trial_billing(telegram_id: int | None = None) -> None:
+    """During the free week the daily run extends devices without a charge (like a pause). The day it marks
+    ends no later than the week, so the first paid day starts exactly when the week ends, and the cabinet's
+    «хватит на» counts the week's hours plus the money."""
+    await _pool_req().execute(
+        """
+        UPDATE devices d SET last_billed_at = u.trial_until - INTERVAL '24 hours'
+        FROM users u
+        WHERE u.telegram_id = d.telegram_id
+          AND """ + TRIAL_ON + """
+          AND d.last_billed_at > u.trial_until - INTERVAL '24 hours'
+          AND COALESCE(d.kind, '') <> 'router'
+          AND ($1::bigint IS NULL OR d.telegram_id = $1)
+        """,
+        telegram_id,
+    )
+
+
+async def user_trial_on(telegram_id: int) -> bool:
+    return bool(await _pool_req().fetchval(
+        "SELECT " + TRIAL_ON + " FROM users u WHERE u.telegram_id = $1", telegram_id))
 
 
 async def save_panel_snapshot(telegram_id: int, panel: dict | None) -> None:
@@ -1241,6 +1294,7 @@ async def claim_low_balance_notice(telegram_id: int) -> bool:
         WHERE telegram_id = $1
           AND bot_started_at IS NOT NULL AND bot_blocked_at IS NULL
           AND blocked_at IS NULL AND billing_paused_at IS NULL
+          AND NOT COALESCE(trial_until > NOW(), FALSE)
           AND (
             low_balance_notified_at IS NULL
             OR low_balance_notified_at <= timezone('utc', now()) - INTERVAL '24 hours'
@@ -1833,7 +1887,8 @@ async def devices_due_for_billing() -> list[dict]:
     rows = await _pool_req().fetch(
         """
         SELECT d.id, d.telegram_id, d.title, d.remnawave_id, d.remnawave_uuid,
-               (u.billing_paused_at IS NOT NULL) AS billing_paused
+               (u.billing_paused_at IS NOT NULL OR """ + TRIAL_ON + """) AS billing_paused,
+               """ + TRIAL_ON + """ AS trial, (u.billing_paused_at IS NOT NULL) AS admin_paused
         FROM devices d
         JOIN users u ON u.telegram_id = d.telegram_id
         WHERE d.remnawave_id IS NOT NULL
@@ -1855,7 +1910,7 @@ async def devices_for_runway(telegram_id: int | None = None) -> list[dict]:
     rows = await _pool_req().fetch(
         """
         SELECT d.id, d.telegram_id, d.remnawave_id, d.remnawave_uuid, d.last_billed_at, d.expire_at,
-               COALESCE(u.balance_rub, 0) AS balance_rub,
+               COALESCE(u.balance_rub, 0) AS balance_rub, u.trial_until,
                COUNT(*) OVER (PARTITION BY d.telegram_id)::int AS devices
         FROM devices d
         JOIN users u ON u.telegram_id = d.telegram_id
@@ -1882,7 +1937,8 @@ async def devices_to_reenable(price: int, *, paused: bool = False, telegram_id: 
     rows = await _pool_req().fetch(
         """
         SELECT d.id, d.telegram_id, d.title, d.remnawave_id, d.remnawave_uuid,
-               (u.billing_paused_at IS NOT NULL) AS billing_paused
+               (u.billing_paused_at IS NOT NULL OR """ + TRIAL_ON + """) AS billing_paused,
+               """ + TRIAL_ON + """ AS trial, (u.billing_paused_at IS NOT NULL) AS admin_paused
         FROM devices d
         JOIN users u ON u.telegram_id = d.telegram_id
         WHERE d.remnawave_id IS NOT NULL
@@ -1892,7 +1948,7 @@ async def devices_to_reenable(price: int, *, paused: bool = False, telegram_id: 
           AND (d.last_billed_at IS NULL OR d.last_billed_at <= timezone('utc', now()) - INTERVAL '24 hours')
           AND u.blocked_at IS NULL
           AND NOT u.trial_waiting_connection
-          AND ($2 OR u.billing_paused_at IS NOT NULL OR COALESCE(u.balance_rub, 0) >= $1)
+          AND ($2 OR u.billing_paused_at IS NOT NULL OR """ + TRIAL_ON + """ OR COALESCE(u.balance_rub, 0) >= $1)
           AND ($3::bigint IS NULL OR d.telegram_id = $3)
         ORDER BY d.id
         """,
@@ -1931,7 +1987,8 @@ async def devices_to_retry_disable() -> list[dict]:
     rows = await _pool_req().fetch(
         """
         SELECT d.id, d.telegram_id, d.title, d.remnawave_id, d.remnawave_uuid,
-               (u.billing_paused_at IS NOT NULL) AS billing_paused
+               (u.billing_paused_at IS NOT NULL OR """ + TRIAL_ON + """) AS billing_paused,
+               """ + TRIAL_ON + """ AS trial, (u.billing_paused_at IS NOT NULL) AS admin_paused
         FROM devices d
         JOIN users u ON u.telegram_id = d.telegram_id
         WHERE d.remnawave_id IS NOT NULL
@@ -2455,7 +2512,7 @@ async def admin_trial_ending(day_price: int, limit: int = 30) -> dict:
         f"""
         SELECT * FROM (
             SELECT u.telegram_id, COALESCE(u.username, '') AS username, COALESCE(u.first_name, '') AS first_name,
-                   COALESCE(u.balance_rub, 0)::int AS balance_rub, dev.n AS active, dev.last_billed,
+                   COALESCE(u.balance_rub, 0)::int AS balance_rub, dev.n AS active, dev.last_billed, u.trial_until,
                    COALESCE(u.checkout_started_at > timezone('utc', now()) - INTERVAL '3 days', FALSE) AS checkout
             FROM users u
             CROSS JOIN LATERAL (
@@ -2471,7 +2528,8 @@ async def admin_trial_ending(day_price: int, limit: int = 30) -> dict:
               AND u.billing_paused_at IS NULL
               AND dev.last_billed IS NOT NULL
         ) s
-        WHERE (s.active > 0 AND s.balance_rub <= $1::int * s.active)
+        WHERE (s.active > 0 AND s.balance_rub <= $1::int * s.active
+               AND (s.trial_until IS NULL OR s.trial_until <= timezone('utc', now()) + INTERVAL '{PAY_SOON_DAYS} days'))
            OR (s.active = 0 AND s.balance_rub < $2::int
                AND s.last_billed > timezone('utc', now()) - INTERVAL '{TRIAL_ENDED_DAYS + 1} days')
         """,
@@ -2484,8 +2542,12 @@ async def admin_trial_ending(day_price: int, limit: int = 30) -> dict:
         last = row["last_billed"]
         if last is not None and last.tzinfo is None:
             last = last.replace(tzinfo=timezone.utc)
+        week = row["trial_until"]
+        if week is not None and week.tzinfo is None:
+            week = week.replace(tzinfo=timezone.utc)
         if active:
-            ends = now + timedelta(days=balance / (price * active))
+            # the free week first (app/trial_week.py), then the money
+            ends = max(now, week or now) + timedelta(days=balance / (price * active))
         else:
             ends = (last or now) + timedelta(hours=24)
         if not active and ends < now - timedelta(days=TRIAL_ENDED_DAYS):
@@ -2778,7 +2840,7 @@ async def admin_stats() -> dict:
 
 
 # One set of predicates powers both counters and drill-down lists.
-_ACCESS_EXHAUSTED = """(NOT u.trial_waiting_connection AND u.billing_paused_at IS NULL
+_ACCESS_EXHAUSTED = """(NOT u.trial_waiting_connection AND u.billing_paused_at IS NULL AND NOT COALESCE(u.trial_until > NOW(), FALSE)
          AND COALESCE(u.balance_rub,0) < {price}
          AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.telegram_id=u.telegram_id
              AND COALESCE(d.kind,'') <> 'router'
@@ -3621,6 +3683,7 @@ async def list_due_trial_end_nudges(
           AND (u.low_balance_notified_at IS NULL OR u.low_balance_notified_at <= NOW() - INTERVAL '24 hours')
           AND u.blocked_at IS NULL
           AND u.billing_paused_at IS NULL
+          AND NOT COALESCE(u.trial_until > NOW(), FALSE)
           AND u.bot_started_at IS NOT NULL
           AND u.bot_blocked_at IS NULL
           AND COALESCE(u.balance_rub, 0) > 0
@@ -3684,7 +3747,7 @@ BROADCAST_SEGMENTS = {
     "sleepers": SLEEPER,
     # Announcements (big news): everyone, sleepers included.
     "everyone": "TRUE",
-    "low_balance": f"""NOT u.trial_waiting_connection AND u.billing_paused_at IS NULL
+    "low_balance": f"""NOT u.trial_waiting_connection AND u.billing_paused_at IS NULL AND NOT {TRIAL_ON}
         AND {_ACTIVE_DEVICES} > 0
         AND COALESCE(u.balance_rub,0) < 3 * {{price}} * {_ACTIVE_DEVICES}
         AND NOT EXISTS (SELECT 1 FROM app_flags WHERE key='billing_paused' AND value='1')""",
@@ -4945,6 +5008,7 @@ async def claim_balance_ending_notice(telegram_id: int, day_price: int, *, stage
               AND COALESCE(has_paid_topup,FALSE)
               AND bot_started_at IS NOT NULL AND first_online_at IS NOT NULL
               AND bot_blocked_at IS NULL AND blocked_at IS NULL AND billing_paused_at IS NULL
+              AND NOT COALESCE(trial_until > NOW(), FALSE)
               AND EXISTS (SELECT 1 FROM devices d WHERE d.telegram_id=u.telegram_id AND COALESCE(d.kind,'')<>'router')
               AND balance_rub > $2 * (SELECT COUNT(*) FROM devices d
                   WHERE d.telegram_id=u.telegram_id AND COALESCE(d.kind,'')<>'router')
@@ -4958,6 +5022,7 @@ async def claim_balance_ending_notice(telegram_id: int, day_price: int, *, stage
         WHERE telegram_id=$1 AND trial_end_nudge_at IS NULL
           AND bot_started_at IS NOT NULL AND first_online_at IS NOT NULL
           AND bot_blocked_at IS NULL AND blocked_at IS NULL AND billing_paused_at IS NULL
+              AND NOT COALESCE(trial_until > NOW(), FALSE)
           AND COALESCE(balance_rub,0)>0
           AND EXISTS (SELECT 1 FROM devices d WHERE d.telegram_id=u.telegram_id AND COALESCE(d.kind,'')<>'router')
           AND balance_rub <= $2 * 2 * (SELECT COUNT(*) FROM devices d

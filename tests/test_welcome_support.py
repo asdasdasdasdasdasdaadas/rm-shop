@@ -44,10 +44,10 @@ class WelcomeOneMessageTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Иван", text)
         self.assertIn("Дарим 3 дня VPN", text)
         small = text.split("\n\n")[-1]  # price and legal fold into one small last line
-        self.assertTrue(small.startswith("<i>6 ₽ в день за устройство после подарка · без подписки · продолжая"))
+        self.assertTrue(small.startswith("<i>6 ₽ в день за устройство после пробных дней · без подписки · продолжая"))
         self.assertIn('<a href="o">оферту</a>', small)
         self.assertNotIn("Позовите друга", text)
-        self.assertEqual(self.texts(kb), ["🎁 Забрать подарок и подключиться"])
+        self.assertEqual(self.texts(kb), ["🎁 Начать пробную неделю"])
 
     async def test_price_line_can_be_switched_off(self):
         text, _ = await self.run_intro(welcome_tariff_enabled=False)
@@ -55,8 +55,10 @@ class WelcomeOneMessageTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<i>Продолжая, вы принимаете", text)
 
     async def test_auto_gift_group_sees_it_credited(self):
-        text, kb = await self.run_intro(granted=18)
-        self.assertIn("Подарок уже на балансе", text)
+        text, kb = await self.run_intro(granted=0)
+        self.assertIn("Дарим 3 дня VPN бесплатно", text)
+        self.assertIn("впервые включите VPN", text)
+        self.assertNotIn("на балансе", text)
         self.assertEqual(self.texts(kb)[0], "Подключить VPN")
 
     async def test_friend_link_adds_menu_for_the_bonus(self):

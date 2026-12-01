@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     remnawave_traffic_strategy: str = "NO_RESET"
 
     trial_enabled: bool = True
-    trial_days: int = 3
+    trial_days: int = 7
     referral_reward_days: int = 7
     referral_invitee_days: int = 5
 

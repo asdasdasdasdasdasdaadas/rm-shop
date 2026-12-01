@@ -144,10 +144,10 @@ DEFAULT_NOTICES = {'paid_setup_nudge': '📱 Баланс пополнен — �
                        '\n'
                        'Добавьте готовую ссылку в VPN-приложение и включите VPN. Инструкция — в '
                        'кабинете. Если застряли, напишите нам.',
- 'device_nudge_1': '🎁 Подарок уже на балансе — попробуйте VPN в деле.\n'
+ 'device_nudge_1': '🎁 Пробная неделя ждёт — попробуйте VPN в деле.\n'
                    '\n'
-                   'Добавьте устройство и откройте сайт или видео, ради которого пришли. Если что-то не '
-                   'получится, поможем.',
+                   'Добавьте устройство и откройте сайт или видео, ради которого пришли. Неделя начнётся '
+                   'с первого подключения. Если что-то не получится, поможем.',
  'device_nudge_2': 'Всё ещё не получается подключиться.\n\nДавайте разберёмся, какая у Вас проблема?',
  'device_nudge_3': 'Последнее напоминание: VPN так и не включился.\n'
                    '\n'
@@ -532,6 +532,12 @@ LOGIN_PREVIOUS_DEFAULTS = {
 }
 
 
+# The balance gift became the free week: the old built-in copy that spoke of money on the balance.
+TRIAL_WEEK_PREVIOUS_DEFAULTS = {'device_nudge_1': '🎁 Подарок уже на балансе — попробуйте VPN в деле.\n\n'
+                                'Добавьте устройство и откройте сайт или видео, ради которого пришли. Если что-то не '
+                                'получится, поможем.'}
+
+
 def public_notices() -> dict[str, str]:
     raw = shop_overlay().get("notices")
     overlay = raw if isinstance(raw, dict) else {}
@@ -539,7 +545,7 @@ def public_notices() -> dict[str, str]:
     for key, default in DEFAULT_NOTICES.items():
         val = overlay.get(key)
         text = str(val).strip() if isinstance(val, str) else ""
-        out[key] = default if text in (LEGACY_NOTICE_DEFAULTS.get(key), PREVIOUS_NOTICE_DEFAULTS.get(key), ENGAGEMENT_PREVIOUS_DEFAULTS.get(key), BALANCE_PREVIOUS_DEFAULTS.get(key), MENU_PREVIOUS_DEFAULTS.get(key), LOGIN_PREVIOUS_DEFAULTS.get(key)) else text or default
+        out[key] = default if text in (LEGACY_NOTICE_DEFAULTS.get(key), PREVIOUS_NOTICE_DEFAULTS.get(key), ENGAGEMENT_PREVIOUS_DEFAULTS.get(key), BALANCE_PREVIOUS_DEFAULTS.get(key), MENU_PREVIOUS_DEFAULTS.get(key), LOGIN_PREVIOUS_DEFAULTS.get(key), TRIAL_WEEK_PREVIOUS_DEFAULTS.get(key)) else text or default
     return out
 
 

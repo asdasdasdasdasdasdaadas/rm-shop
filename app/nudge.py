@@ -12,11 +12,10 @@ from app import balance_forecast, db
 from app.config import get_settings
 from app.keyboards import onboarding_keyboard, payment_nudge_keyboard
 from app.notices import notice_text
-from app.referrals import trial_grant_rub
 from app.referral_terms import referral_terms
 from app.reminder_tracking import send_reminder
 from app.cispay import payment_is_paid
-from app.texts import days_text, rub_text
+from app.texts import days_text
 from app.tg_err import fail_extra
 
 
@@ -27,20 +26,19 @@ NUDGE_BATCH = 80
 
 
 def trial_nudge_text(first_name: str | None, *, already_granted: bool, template: bool = False) -> str:
-    """template: leave {trial_rub} and {trial_days} for the funnel to fill per person (app/gift_test.py)."""
+    """template: leave {trial_days} for the funnel to fill per person (app/gift_test.py)."""
     settings = get_settings()
     name = first_name or "привет"
     days = "{trial_days}" if template else days_text(settings.trial_days)
-    gift_rub = "{trial_rub}" if template else rub_text(trial_grant_rub())
     if already_granted:
         extra = (
-            "Подарок уже на балансе. Добавьте устройство в кабинете — "
-            "там найдёте инструкцию для подключения."
+            "Пробная неделя уже ваша и ждёт первого подключения. Добавьте устройство в кабинете — "
+            "там найдёте инструкцию."
         )
     else:
         extra = (
-            f"Заберите подарок в личном кабинете — {gift_rub} на {days}. "
-            "Нажмите «Принять подарок», и средства поступят на баланс."
+            f"Вас ждёт пробная неделя — {days} VPN бесплатно на всех устройствах, без карты. "
+            "Дни пойдут только с первого подключения."
         )
     return notice_text("trial_nudge", name=name, extra=extra)
 

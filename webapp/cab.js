@@ -199,6 +199,12 @@
     if (balance <= dayPrice() * Math.max(1, devs.length) || (devs.length && remainHours() <= 24)) return "low";
     return "";
   }
+  // ---------- «Пробная неделя» (app/trial_week.py): free calendar days, from the first connection ----------
+  const TW = () => (me && me.trial_week) || null;
+  // one bar per day of the week, the days still ahead lit
+  const twDots = (w) => `<div class="dots twd">${Array.from({ length: Math.max(1, Number(w.days) || 7) }, (_, i) =>
+    `<i class="${i >= (Number(w.day) || 1) - 1 ? "on" : ""}"></i>`).join("")}</div>`;
+  const twLeft = (w) => Math.max(1, Math.ceil((Number(w.hours_left) || 0) / 24));
   function showOffer() {
     if (!me || (me.devices || []).length || me.first_online_at || me.has_paid_topup) return false;
     const kind = me.trial_notice && me.trial_notice.kind;
@@ -452,20 +458,37 @@
       const trust = me.trust || {};
       let hero;
       const AP = apHero(alert === "empty" || alert === "low");
-      if (alert === "empty") {
+      const w = TW();
+      if (alert === "empty" && w && w.ended && !me.has_paid_topup) {
+        hero = hc("red", { rb: "пауза", ill: HFROG(78, true), h: "Неделя закончилась",
+          p: "VPN на паузе — пополните, и всё заработает сразу. Заново настраивать ничего не нужно",
+          pill: "Пополнить", pi: "plus", pa: 'data-go="topup"',
+          r: trustShown() && trust.available ? "🤝" : "ref", rl: "Обещанный платёж", ra: trustShown() && trust.available ? 'data-go="promise"' : 'data-act="refresh"' });
+      } else if (w && w.active && devs.length && (me.first_online_at || me.connect_found_at)) {
+        const last = alert === "low";
+        const fresh = !last && Number(w.day) === 1;
+        hero = hc(last ? "orange" : "green", { rb: last ? (Number(w.hours_left) < 12 ? "сегодня" : "завтра") : fresh ? "VPN вкл" : "пробная",
+          ill: HFROG(78), ...(fresh ? { h: "Неделя пошла!" } : { n: last ? `${Math.max(1, Number(w.hours_left) || 0)} ч` : days(twLeft(w)) }),
+          p: last ? `Пробная неделя кончится ${w.until_text}. Пополните заранее — VPN не выключится`
+            : fresh ? `VPN бесплатно до ${w.until_text}` : `Бесплатно до ${w.until_text} · дальше ${dayPrice()} ₽ в день`,
+          x: twDots(w), pill: last ? "Пополнить" : "Пополнить заранее", pi: "plus", pa: 'data-go="topup"',
+          r: "ref", rl: "Обновить", ra: 'data-act="refresh"' });
+      } else if (alert === "empty") {
         hero = hc("red", { ...AP, rb: "пауза", ill: HFROG(78, true), n: N,
           p: "VPN на паузе — пополните, и всё заработает сразу", pill: "Пополнить", pi: "plus", pa: 'data-go="topup"',
           r: trustShown() && trust.available ? "🤝" : "ref", rl: "Обещанный платёж", ra: trustShown() && trust.available ? 'data-go="promise"' : 'data-act="refresh"' });
       } else if (!devs.length) {
-        hero = hc("green", { rb: me.trial_waiting_connection ? "подарок" : "", ill: HFROG(78), n: N,
-          p: me.trial_waiting_connection ? "Подарок ждёт — начнёт расходоваться после первого подключения" : "Добавьте устройство — и VPN заработает",
+        hero = hc("green", { rb: me.trial_waiting_connection ? "подарок" : "", ill: HFROG(78), n: w && w.waiting ? days(Number(w.days) || 7) : N,
+          p: w && w.waiting ? "VPN бесплатно на всех ваших устройствах. Неделя пойдёт с первого подключения"
+            : me.trial_waiting_connection ? "Подарок ждёт — начнёт расходоваться после первого подключения" : "Добавьте устройство — и VPN заработает",
           pill: "Добавить устройство", pa: 'data-act="wizard"', r: "ref", rl: "Обновить", ra: 'data-act="refresh"' }) +
           ST("Как это работает") + tl([["1", "Выберите устройство", "телефон, компьютер или ТВ"], ["2", "Установите приложение", "бесплатно"],
             ["3", "Подключите в один тап", `<b>${dayPrice()} ₽ в день</b>, пока пользуетесь`]]);
       } else if (!me.first_online_at && !me.connect_found_at) {
         // Until the first traffic — unless the connect page already put the key into an app: then the living frog.
         hero = hc("teal", { rb: "почти", ill: "🛡️", h: "Завершим подключение?",
-          p: me.trial_waiting_connection ? "Подарок сохранён — он начнёт расходоваться после первого подключения VPN." : "Добавьте ключ в приложение и включите VPN.",
+          p: w && w.waiting ? "Неделя ещё не началась — она пойдёт с первого включения VPN. Пока она просто ждёт вас."
+            : me.trial_waiting_connection ? "Подарок сохранён — он начнёт расходоваться после первого подключения VPN." : "Добавьте ключ в приложение и включите VPN.",
           pill: "Продолжить", pa: 'data-act="resume"', r: "msg", rl: "Помощь", ra: 'data-act="helpconnect"' });
       } else {
         const low = alert === "low";
@@ -488,7 +511,7 @@
       if (devs.length && !(cap > 0 && devs.length >= cap)) devRows.push([E("＋") + "Добавить устройство", 'data-act="wizard"', "blue"]);
       const invitee = Number(me.referral_invitee_reward_rub) || 0;
       const showInvitee = me.referral_program_enabled && me.referred && !me.has_paid_topup && invitee > 0;
-      const giftLater = me.trial_available && !showOffer() ? [E("🎁") + "Попробовать бесплатно" + V(rub(me.trial_rub) + " " + CV), 'data-go="gift"'] : null;
+      const giftLater = me.trial_available && !showOffer() ? [E("🎁") + "Неделя бесплатно" + V(days(Number(me.trial_days) || 7) + " " + CV), 'data-go="gift"'] : null;
       return hero +
         fbCard() +
         nyCard() +
@@ -515,24 +538,24 @@
       const nb = el && el.querySelector(".nyb");
       if (nb) { gMini(nb); gConf(nb, "snow"); }
     },
-    sig: () => JSON.stringify([me.cases, me.plus, me.balance_rub, me.hours_left, me.billing_paused, me.devices, me.first_online_at, me.connect_found_at, me.trust, me.trial_available, me.has_paid_topup, me.browser_login, me.first_bonus, me.gift_season, me.autopay, me.frog && me.frog.on]),
+    sig: () => JSON.stringify([me.trial_week, me.cases, me.plus, me.balance_rub, me.hours_left, me.billing_paused, me.devices, me.first_online_at, me.connect_found_at, me.trust, me.trial_available, me.has_paid_topup, me.browser_login, me.first_bonus, me.gift_season, me.autopay, me.frog && me.frog.on]),
   };
 
-  // ---------- gift for newcomers ----------
+  // ---------- «Пробная неделя» for newcomers: the days wait for the first connection ----------
   SCR.gift = {
     h() {
-      const n = Number((me.trial_notice && me.trial_notice.days) || me.trial_days) || 3;
+      const n = Number((me.trial_notice && me.trial_notice.days) || me.trial_days) || 7;
       const bot = me.trial_notice && me.trial_notice.kind === "start_bot";
       const gb = Number(me.traffic_limit_gb) || 0;
-      return hc("purple", { cls: "trg", ill: '<div class="trg-g" data-gmini="violet"></div>', h: `Дарим ${days(n)} VPN`, p: "Попробуйте бесплатно на одном устройстве. Карта не нужна",
-        pill: bot ? "Запустить бота" : "Забрать подарок", pa: 'data-act="gift"' }) +
+      return hc("green", { rb: "подарок", ill: HFROG(78), n: days(n), p: "VPN бесплатно на всех ваших устройствах. Карта не нужна",
+        pill: bot ? "Запустить бота" : "Подключить", pa: 'data-act="gift"', r: "msg", rl: "Помощь", ra: 'data-act="helpconnect"' }) +
         ST("Как это работает") +
-        tl([["1", "Забираете подарок", me.trial_rub ? `<b>+${rub(me.trial_rub)}</b> на баланс сразу` : "сразу на баланс"],
-          ["2", "Добавляете устройство", "iPhone, Android, Mac или Windows"],
-          ["3", `Платите ${dayPrice()} ₽ в день`, "только пока пользуетесь"]]) +
-        (gb ? NOTE(`В пробный период доступно ${gb} ГБ`) : "");
+        tl([["1", "Выберите устройство", "телефон, компьютер или ТВ"],
+          ["2", "Подключите в один тап", "неделя пойдёт <b>с первого включения</b>"],
+          ["3", `Через ${days(n)} решаете сами`, `понравилось — <b>${dayPrice()} ₽ в день</b>, пока пользуетесь`]]) +
+        NOTE("Сами ничего не спишем. Пробная неделя — одна на аккаунт." + (gb ? ` В пробный период доступно ${gb} ГБ.` : ""), true);
     },
-    on(el) { track("gift_view"); gMini(el); },
+    on(el) { track("gift_view"); frogMount(el); },
   };
 
   // ---------- «+3 дня за первую оплату» ----------
@@ -2907,7 +2930,8 @@
           await load(true).catch(() => {});
           boom();
           notify("success");
-          toast(me.trial_rub ? `+${rub(me.trial_rub)} — подарок на балансе 🎁` : "Подарок на балансе 🎁");
+          toast(res.trial_week && res.trial_week.active ? `Неделя пошла: бесплатно до ${res.trial_week.until_text} 🐸`
+            : "Неделя ждёт первого подключения 🐸");
         }
         const d = phones()[0];
         setTimeout(() => { stack = []; if (d) go("device", { id: d.id }, "f"); else startWizard(true); stack = [{ key: "home", params: {} }]; syncBack(); }, 700);

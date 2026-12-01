@@ -48,9 +48,9 @@ async def activate_trial(callback: CallbackQuery, rw: RemnawaveClient) -> None:
         await edit_funnel(callback.message, "Подарок сейчас недоступен. Если нужна помощь — напишите в поддержку.", reply_markup=back_profile_keyboard())
         return
     await edit_funnel(callback.message,
-        "🎁 <b>Вам подарок</b>\n\n"
-        "Откройте личный кабинет и нажмите «Принять подарок». "
-        "После этого сразу перейдёте к добавлению устройства.",
+        "🎁 <b>Вам пробная неделя</b>\n\n"
+        "Откройте личный кабинет и нажмите «Подключить». "
+        "Дни пойдут только с первого включения VPN.",
         reply_markup=back_profile_keyboard(cabinet=True),
     )
 

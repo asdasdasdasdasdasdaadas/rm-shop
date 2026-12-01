@@ -49,6 +49,7 @@ from app.cispay import CISPayClient, CISPayError, resolve_payment_method
 from app.sync import fetch_panel
 from app import webassets
 from app.texts import days_text, minutes_text, rub_text
+from app.trial_week import view as trial_week_view
 from app.balance import sync_user_billing
 from app import first_bonus, friend_gifts, friend_nft
 from app.block import blocked_notice
@@ -548,6 +549,10 @@ def balance_runway(local: dict | None, raw_devices: list[dict], balance_rub: int
             if billed and not (local or {}).get("trial_waiting_connection"):
                 paid.append(_hours_until(billed + timedelta(hours=24)))
         hours_left = hours_money + (min(paid) if paid else 0)
+        week_end = parse_dt((local or {}).get("trial_until"))
+        if week_end and week_end > datetime.now(timezone.utc):
+            # The free week: its hours first, then the money (the billing marks no day past the week's end).
+            hours_left = max(hours_left, _hours_until(week_end) + hours_money)
     else:
         hours_left = int(balance_rub) * 24 // price
     hours_left = max(0, int(hours_left))
@@ -804,6 +809,7 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             "trial_days": gift[0],
             "trial_rub": gift[1],
             "trial_waiting_connection": bool((local or {}).get("trial_waiting_connection")),
+            "trial_week": trial_week_view(local),
             "trial_notice": _trial_notice(
                 local,
                 gift=gift,
@@ -1008,24 +1014,23 @@ async def _api_trial_locked(request: web.Request) -> web.Response:
     if not trial_is_available(local):
         return json_error("Сейчас нельзя попробовать бесплатно")
     try:
-        from app import gift_test
-        days = await gift_test.gift_days(telegram_id, local)
-        amount = await gift_test.gift_rub(telegram_id, local)
-        after = await db.claim_trial_balance(telegram_id, amount)
-        if after is None:
+        from app import trial_week
+        row = await trial_week.claim(telegram_id, local, source="user")
+        if row is None:
             return json_error("Вы уже пробовали бесплатно")
-        await gift_test.mark_granted(telegram_id)
-        await db.log_billing_event(
-            telegram_id,
-            "trial",
-            source="user",
-            amount=amount,
-            balance_after=after,
-            note=f"Триал {days} дн.",
-        )
     except RemnawaveError as exc:
         return json_error(str(exc), 502)
-    return web.json_response({"ok": True, "balance_rub": after, "trial_waiting_connection": not bool(local.get("first_online_at"))})
+    if row.get("trial_until") is not None:
+        # Already online before: the week runs from now, so the devices go on without a charge at once.
+        try:
+            from app.balance import sync_user_billing
+            await sync_user_billing(request.app["rw"], telegram_id, source="user")
+        except Exception:
+            logging.getLogger(__name__).warning("Пробная неделя: устройства не синхронизировались", exc_info=True)
+    week = trial_week.view(await db.get_user(telegram_id))
+    return web.json_response({"ok": True, "balance_rub": int(row.get("balance_rub") or 0),
+                              "trial_waiting_connection": bool(row.get("trial_waiting_connection")),
+                              "trial_week": week})
 
 
 async def api_browser_link(request: web.Request) -> web.Response:
