@@ -48,7 +48,7 @@ SELECT b.*,
      + (SELECT COUNT(*) FROM vpn_reports r WHERE r.telegram_id = b.telegram_id AND r.created_at > NOW() - INTERVAL '14 days'))::int AS complaints_14,
     (SELECT COUNT(*) FROM device_exit_feedback f WHERE f.telegram_id = b.telegram_id AND f.created_at > NOW() - INTERVAL '30 days')::int AS exits_30,
     (SELECT COUNT(*) FROM users f WHERE f.referred_by = b.telegram_id)::int AS invited,
-    EXISTS (SELECT 1 FROM autopay a WHERE a.telegram_id = b.telegram_id AND a.status = 'active') AS autopay,
+    FALSE AS autopay,
     GREATEST(p.payments, (SELECT COUNT(*) FROM payment_receipts r WHERE r.telegram_id = b.telegram_id
                           AND r.amount > 0 AND COALESCE(r.router_days, 0) = 0)::int) AS payments, p.last_paid
 FROM base b

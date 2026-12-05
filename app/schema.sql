@@ -1213,7 +1213,7 @@ CREATE TABLE IF NOT EXISTS tg_ads (
 );
 CREATE INDEX IF NOT EXISTS tg_ads_link_idx ON tg_ads (ad_link_id) WHERE ad_link_id IS NOT NULL;
 
--- Автопополнение (app/autopay.py): one CISPay subscription per person. Each charge is a pay_orders row «ap-<tx>».
+-- Historical subscription records.
 CREATE TABLE IF NOT EXISTS autopay (
     telegram_id BIGINT PRIMARY KEY REFERENCES users (telegram_id),
     subscription_id TEXT UNIQUE,

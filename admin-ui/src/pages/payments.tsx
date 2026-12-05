@@ -1,4 +1,4 @@
-// «Финансы → Платежи»: every invoice and payment — CISPay, RollyPay, Telegram Stars, TON — paid or not
+// «Финансы → Платежи»: every invoice and payment — архивная касса, RollyPay, Telegram Stars, TON — paid or not
 // (app/payments_admin.py), and one payment's card.
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ const STATES: [string, string][] = [
 ];
 const PROVIDERS: [string, string][] = [
   ["", "Все провайдеры"],
-  ["cispay", "CISPay"],
+  ["legacy", "Архивная касса"],
   ["stars", "Telegram Stars"],
   ["ton", "TON"],
   ["rollypay", "RollyPay (старая касса)"],

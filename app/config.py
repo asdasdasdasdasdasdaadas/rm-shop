@@ -49,14 +49,11 @@ class Settings(BaseSettings):
     plan_12m_rub: float = 1499.0
     stars_enabled: bool = False
 
-    # CISPay (https://cispay.app/developers): the payment provider for SBP, cards and crypto.
-    cispay_api_url: str = "https://api.cispay.app"
-    cispay_shop_id: str = ""
-    cispay_api_key: str = ""
-    cispay_methods: str = "sbp,crypto,card"
-    cispay_test: bool = False
-    # Автопополнение через подписки CISPay (app/autopay.py). Выключено: админы видят его всегда, остальные — когда включат.
-    autopay_enabled: bool = False
+    rollypay_api_url: str = "https://rollypay.io"
+    rollypay_api_key: str = ""
+    rollypay_signing_secret: str = ""
+    rollypay_terminal_id: str = ""
+    rollypay_test: bool = False
 
     # Payments in TON through the chat widget (Bot API 10.4). Off until a wallet is set in the admin panel.
     ton_enabled: bool = False
@@ -111,7 +108,6 @@ class Settings(BaseSettings):
     case_subscription_count: int = 3
     case_dup_bonus_rub: int = 5
     # «Подписка» (an active autopay): VPN stays on this many days after the balance runs out, while the next charge comes.
-    autopay_grace_days: int = 3
     trust_days: int = 3
     trust_fee_rub: int = 12
     # «+35% к первому пополнению»: the first top-up from first_bonus_min_rub before the gift runs out.
@@ -177,23 +173,13 @@ class Settings(BaseSettings):
         return [x.strip() for x in self.remnawave_squad_uuids.split(",") if x.strip()]
 
     @property
-    def cispay_configured(self) -> bool:
-        return bool(self.cispay_shop_id.strip() and self.cispay_api_key.strip())
-
-    @property
-    def cispay_method_set(self) -> set[str]:
-        if not self.cispay_configured:
-            return set()
-        return {x.strip().lower() for x in self.cispay_methods.split(",") if x.strip().lower() in {"sbp", "crypto", "card"}}
-
-    @property
     def rub_pay_configured(self) -> bool:
-        """CISPay takes rubles for at least one method."""
-        return bool(self.cispay_method_set)
+        """RollyPay takes rubles for at least one method."""
+        return bool(self.rollypay_api_key.strip() and self.rollypay_signing_secret.strip())
 
     def rub_method_ready(self, method: str) -> bool:
         key = str(method or "").lower()
-        return key in self.cispay_method_set
+        return self.rub_pay_configured and key in {"sbp", "card", "crypto"}
 
     @property
     def plans(self) -> dict[str, dict]:
@@ -349,7 +335,6 @@ SHOP_KEYS = frozenset(
         "case_topup_min_rub",
         "case_subscription_count",
         "case_dup_bonus_rub",
-        "autopay_grace_days",
         "trust_days",
         "trust_fee_rub",
         "first_bonus_enabled",
@@ -391,7 +376,6 @@ SHOP_KEYS = frozenset(
         "vpn_apps",
         "pay_methods",
         "payment_fees",
-        "autopay_enabled",
         "notices",
         "faq_items",
         "ton_enabled",

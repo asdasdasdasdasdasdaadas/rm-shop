@@ -185,7 +185,7 @@ const sections = [
   {
     id: "orders",
     label: "Платежи",
-    description: "Все счета и оплаты: CISPay, Telegram Stars и TON — оплаченные, ожидающие, отменённые и с ошибкой",
+    description: "Все счета и оплаты: RollyPay, Telegram Stars и TON — оплаченные, ожидающие, отменённые и с ошибкой",
     group: "Финансы",
     icon: CreditCard,
   },

@@ -194,10 +194,9 @@ async def send_due(bot) -> dict:
         tg = int(row["telegram_id"])
         if not await db.nudge_delivery_allowed(tg, "trial_week_end") or not await _claim_mark("trial_last_day_sent_at", tg):
             continue
-        from app.autopay import offer_ok
-        from app.balance_notifications import balance_keyboard, with_autopay
+        from app.balance_notifications import balance_keyboard
         from app.quick_pay import with_sbp
-        markup = with_sbp(with_autopay(balance_keyboard(), await offer_ok(tg)), tg)
+        markup = with_sbp(balance_keyboard(), tg)
         if await _send(bot, tg, last_day_text(dict(row)), kind="trial_week_end", title="Пробная неделя: последний день",
                        markup=markup):
             sent["last_day"] += 1

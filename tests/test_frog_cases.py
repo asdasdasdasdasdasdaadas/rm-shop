@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from app import autopay, billing, db, frog_cases
+from app import billing, db, frog_cases
 
 
 def cfg(**kw):
@@ -72,40 +72,6 @@ class DupBonusTest(unittest.TestCase):
             self.assertEqual([frog_cases.dup_bonus(k) for k in ("c", "u", "r", "e", "l")], [5, 10, 20, 50, 100])
         with patch.object(frog_cases, "get_settings", return_value=cfg(case_dup_bonus_rub=0)):
             self.assertEqual(frog_cases.dup_bonus("l"), 0)
-
-
-class SubscriptionPerksTest(unittest.IsolatedAsyncioTestCase):
-    async def grace(self, status, next_in, days=3):
-        row = {"status": status, "next_charge_at": datetime.now(timezone.utc) + next_in if next_in is not None else None}
-        with patch.object(autopay, "get_settings", return_value=cfg(autopay_grace_days=days)), \
-                patch.object(autopay, "available", return_value=True), \
-                patch.object(autopay, "get", AsyncMock(return_value=row)):
-            return await autopay.grace(7)
-
-    async def test_the_vpn_stays_on_only_around_the_monthly_charge(self):
-        self.assertTrue(await self.grace("active", timedelta(days=1)))
-        self.assertTrue(await self.grace("active", timedelta(days=-2)))   # the bank is late
-        self.assertFalse(await self.grace("active", timedelta(days=10)))  # money ran out mid-month
-        self.assertFalse(await self.grace("active", timedelta(days=-5)))
-        self.assertFalse(await self.grace("pending", timedelta(days=1)))
-        self.assertFalse(await self.grace("active", timedelta(days=1), days=0))
-
-    async def test_a_subscriber_gets_no_promised_payment(self):
-        from app import trust
-        with patch.object(trust, "_subscribed", AsyncMock(return_value=True)), \
-                patch.object(trust.db, "open_trust_loan", AsyncMock(return_value=None)), \
-                patch.object(trust, "get_settings", return_value=SimpleNamespace(
-                    trust_enabled=True, vpn_day_price_rub=6, trust_days=3, trust_fee_rub=10, trust_credit_days=3)):
-            info = await trust.trust_info(7, {"balance_rub": 0, "has_paid_topup": True}, 1)
-        self.assertFalse(info["available"])
-        self.assertIn("подпиской", info["reason"])
-
-    def test_the_cabinet_view_of_the_subscription(self):
-        from app.web import _plus_view
-        self.assertIsNone(_plus_view(None))
-        self.assertEqual(_plus_view({"status": "off", "amount": None, "monthly": 180})["price"], 180)
-        on = _plus_view({"status": "active", "amount": 240, "monthly": 180, "next_charge_at": "2026-12-01T00:00:00+00:00"})
-        self.assertEqual((on["status"], on["price"], on["next_at"]), ("active", 240, "2026-12-01T00:00:00+00:00"))
 
 
 DSN = os.environ.get("TEST_DATABASE_URL")

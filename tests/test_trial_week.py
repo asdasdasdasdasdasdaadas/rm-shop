@@ -179,7 +179,6 @@ class TrialWeekDbTest(unittest.IsolatedAsyncioTestCase):
         async def send(bot, tg, body, **kw):
             sent.append((tg, kw['kind'], body))
         with patch('app.reminder_tracking.send_reminder', send), \
-             patch('app.autopay.offer_ok', AsyncMock(return_value=False)), \
              patch('app.quick_pay.with_sbp', lambda markup, tg=None: markup), \
              patch('app.keyboards.cabinet_keyboard', return_value=None):
             self.assertEqual(await trial_week.send_due(None), {'mid': 1, 'last_day': 1})

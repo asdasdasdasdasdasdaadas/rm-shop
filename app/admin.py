@@ -328,8 +328,6 @@ async def api_user_one(request: web.Request) -> web.Response:
                               user.get("referred_by")) if user.get("referred_by") else None
     user["referrer"] = dict(ref) if ref else None
     user["ref_link"] = invite_url(telegram_id)
-    user["autopay_status"] = await pool.fetchval(
-        "SELECT status FROM autopay WHERE telegram_id = $1 ORDER BY updated_at DESC NULLS LAST LIMIT 1", telegram_id)
     return web.json_response({"ok": True, "user": user}, dumps=_iso_json)
 
 
@@ -400,25 +398,6 @@ async def api_dashboard(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data}, dumps=_iso_json)
 
 
-async def api_cispay_fees(request: web.Request) -> web.Response:
-    """The percent CISPay itself states for each of its methods, to fill «Комиссии платёжных систем»."""
-    denied = _need_auth(request)
-    if denied:
-        return denied
-    from app import fees
-    from app.cispay import CISPayClient, CISPayError
-    if not get_settings().cispay_configured:
-        return web.json_response({"ok": False, "error": "CISPay не настроен"}, status=400)
-    client = CISPayClient()
-    try:
-        rates = fees.from_cispay(await client.capabilities())
-    except CISPayError as exc:
-        return web.json_response({"ok": False, "error": f"CISPay не ответил: {exc}"}, status=502)
-    finally:
-        await client.aclose()
-    if not rates:
-        return web.json_response({"ok": False, "error": "CISPay не прислал ставки"}, status=502)
-    return web.json_response({"ok": True, "rates": rates})
 
 
 async def api_leads(request: web.Request) -> web.Response:
@@ -1018,7 +997,7 @@ async def api_payout_resolve(request: web.Request) -> web.Response:
 
 
 async def api_orders(request: web.Request) -> web.Response:
-    """«Финансы → Платежи»: CISPay, RollyPay, Stars and TON invoices and payments, paid or not."""
+    """«Финансы → Платежи»: RollyPay, RollyPay, Stars and TON invoices and payments, paid or not."""
     denied = _need_auth(request)
     if denied:
         return denied
@@ -2670,49 +2649,8 @@ async def api_expenses_notify(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **await expenses.overview()})
 
 
-async def api_autopay(request: web.Request) -> web.Response:
-    """«Финансы → Подписки»: автопополнение (CISPay subscriptions) — totals and the list."""
-    denied = _need_auth(request)
-    if denied:
-        return denied
-    from app import autopay
-    try:
-        out = await autopay.admin_overview(str(request.query.get("status") or ""), int(request.query.get("page") or 1))
-    except ValueError as exc:
-        return web.json_response({"ok": False, "error": str(exc) or "Некорректный запрос"}, status=400)
-    return web.json_response({"ok": True, **out})
 
 
-async def api_user_autopay(request: web.Request) -> web.Response:
-    """The person's subscription in the user card (GET); POST {action: refresh|cancel}."""
-    denied = _need_auth(request)
-    if denied:
-        return denied
-    from app import autopay
-    from app.cispay import CISPayError
-    try:
-        telegram_id = int(request.match_info["telegram_id"])
-    except (KeyError, ValueError):
-        return web.json_response({"ok": False, "error": "Некорректный ID"}, status=400)
-    if request.method == "POST":
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        action = body.get("action") if isinstance(body, dict) else None
-        rp = request.app.get("rp")
-        try:
-            if action == "refresh":
-                await autopay.refresh(rp, await autopay.get(telegram_id), request.app.get("bot"))
-            elif action == "cancel":
-                if not await autopay.admin_cancel(rp, telegram_id, request.app.get("bot")):
-                    return web.json_response({"ok": False, "error": "Подписка уже выключена"}, status=400)
-            else:
-                return web.json_response({"ok": False, "error": "Некорректный запрос"}, status=400)
-        except (CISPayError, ValueError) as exc:
-            logger.warning("Admin autopay %s for %s failed: %s", action, telegram_id, exc)
-            return web.json_response({"ok": False, "error": f"CISPay: {exc}"}, status=502)
-    return web.json_response({"ok": True, "autopay": await autopay.admin_user(telegram_id)})
 
 
 async def api_sharing_check(request: web.Request) -> web.Response:
@@ -3759,7 +3697,6 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/statistics/churn", api_churn)
     app.router.add_get("/admin/api/statistics/leads", api_leads)
     app.router.add_get("/admin/api/finance/metrics", api_revenue_metrics)
-    app.router.add_get("/admin/api/finance/fees/cispay", api_cispay_fees)
     app.router.add_get("/admin/api/dashboard", api_dashboard)
     app.router.add_get("/admin/api/activity", api_activity)
     app.router.add_get(r"/admin/api/users/{telegram_id:\d+}", api_user_one)
@@ -3841,9 +3778,6 @@ def mount_admin(app: web.Application) -> None:
     app.router.add_get("/admin/api/welcome-test", api_welcome_test)
     app.router.add_post("/admin/api/welcome-test", api_welcome_test)
     app.router.add_post("/admin/api/install-test", api_install_test)
-    app.router.add_get("/admin/api/autopay", api_autopay)
-    app.router.add_get("/admin/api/users/{telegram_id}/autopay", api_user_autopay)
-    app.router.add_post("/admin/api/users/{telegram_id}/autopay", api_user_autopay)
     app.router.add_get("/admin/api/frog-test", api_frog_test)
     app.router.add_post("/admin/api/frog-test", api_frog_test)
     app.router.add_get("/admin/api/expenses", api_expenses)

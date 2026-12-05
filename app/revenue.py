@@ -1,6 +1,6 @@
 """Finance «Метрики»: MRR, ARPPU, LTV, churn and payer retention cohorts, for all money or one currency.
 
-Payments come from every way to pay: CISPay orders (₽), Telegram Stars (XTR) and TON. «Все валюты» counts each
+Payments come from every way to pay: RollyPay orders (₽), Telegram Stars (XTR) and TON. «Все валюты» counts each
 payment in rubles: the receipt amount for ₽, the credited rubles for TON, the plan's ruble price for Stars (≈).
 One currency counts its own units and only the payers who paid in it.
 
@@ -290,7 +290,7 @@ async def overview(currency: str = "all", grain: str = "month", basis: str = "gr
     for r in await pool.fetch("SELECT amount_rub, interval_days FROM autopay WHERE status = 'active'"):
         charge = float(r["amount_rub"] or 0)
         if basis == "net":
-            charge -= fees.fee_rub(charge, "sbp", r=rates)  # CISPay subscriptions are SBP only
+            charge -= fees.fee_rub(charge, "sbp", r=rates)  # RollyPay subscriptions are SBP only
         autopay += charge * 30.0 / max(int(r["interval_days"] or 30), 1)
     today = datetime.now(MSK).date()
     out = build(events, today, currency, grain, online, since, float(autopay or 0), basis)

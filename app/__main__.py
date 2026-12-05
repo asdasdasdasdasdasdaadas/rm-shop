@@ -108,10 +108,6 @@ def _warn_deploy(settings) -> None:
         logger.warning("ADMIN_PASSWORD пуст: вход в /admin не сработает")
     if settings.webapp_enabled and not settings.webapp_public_url.startswith("https://"):
         logger.warning("Для Mini App нужен HTTPS в WEBAPP_PUBLIC_URL (требование Telegram)")
-    if settings.cispay_configured and not settings.cispay_method_set:
-        logger.warning("CISPAY_METHODS пуст: CISPay настроен, но ни один способ оплаты на него не идёт")
-    if settings.cispay_test:
-        logger.warning("CISPAY_TEST=true: тестовые платежи CISPay (is_sandbox) зачисляются на баланс")
     if "rmshop:rmshop@" in settings.database_url:
         logger.warning("В DATABASE_URL пароль по умолчанию. Смените POSTGRES_PASSWORD перед продом")
 
@@ -123,8 +119,8 @@ async def main() -> None:
     await load_shop_overlay()
     rw = RemnawaveClient()
     runtime.rw = rw
-    from app.cispay import CISPayClient
-    rp = CISPayClient() if settings.cispay_configured else None
+    from app.payment_client import PaymentClient
+    rp = PaymentClient() if settings.rub_pay_configured else None
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     from app.legal_notice import LegalNoticeRequestMiddleware, LegalNoticeInteractionMiddleware
     bot.session.middleware(LegalNoticeRequestMiddleware())
@@ -170,8 +166,6 @@ async def main() -> None:
     dp.include_router(sharing_router)
     from app.funnel_gifts import router as funnel_gifts_router
     dp.include_router(funnel_gifts_router)
-    from app.autopay import router as autopay_router
-    dp.include_router(autopay_router)
 
     @dp.message_reaction()
     async def on_reaction(_event) -> None:
@@ -203,9 +197,9 @@ async def main() -> None:
                 await bot.set_my_name(name=name)
             except Exception:
                 logger.warning("Не удалось выставить имя бота в Telegram из названия сервиса")
-        from app.billing import cispay_reconcile_loop, payment_effects_loop
+        from app.billing import rollypay_reconcile_loop, payment_effects_loop
         payment_effects_task = asyncio.create_task(payment_effects_loop(rw, bot), name="payment-effects")
-        reconcile_task = asyncio.create_task(cispay_reconcile_loop(rp, rw, bot), name="cispay-reconcile")
+        reconcile_task = asyncio.create_task(rollypay_reconcile_loop(rp, rw, bot), name="rollypay-reconcile")
         sync_task = asyncio.create_task(panel_sync_loop(rw), name="panel-sync")
         charge_task = asyncio.create_task(balance_charge_loop(rw, bot), name="balance-charge")
         stale_task = asyncio.create_task(stale_records_loop(), name="stale-records")
@@ -227,8 +221,6 @@ async def main() -> None:
         cleanup_task = asyncio.create_task(cleanup_loop(rw), name="panel-cleanup")
         from app.friend_nft import loop as friend_nft_loop
         friend_nft_task = asyncio.create_task(friend_nft_loop(bot), name="friend-nft")
-        from app.autopay import autopay_loop
-        autopay_task = asyncio.create_task(autopay_loop(rp, bot), name="autopay")
         from app.expenses import expenses_loop
         expenses_task = asyncio.create_task(expenses_loop(bot), name="expenses")
         from app.ip_isp import refresh_loop as isp_loop
@@ -261,7 +253,6 @@ async def main() -> None:
             stuck_task.cancel()
             sharing_task.cancel()
             tg_ads_task.cancel()
-            autopay_task.cancel()
             expenses_task.cancel()
             isp_task.cancel()
             store_task.cancel()

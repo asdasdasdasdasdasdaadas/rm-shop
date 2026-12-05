@@ -2065,7 +2065,7 @@ async def save_pay_order(
     method: str | None = None,
     amount_kop: int | None = None,
 ) -> None:
-    # CISPay orders (ids «cis:…»); the table keeps its old name, older rows are the previous provider's. method — sbp / card / crypto.
+    # RollyPay orders (ids «cis:…»); the table keeps its old name, older rows are the previous provider's. method — sbp / card / crypto.
     await _pool_req().execute(
         """
         INSERT INTO pay_orders (order_id, telegram_id, plan_code, payment_id, pay_url, status, method, amount_kop)
@@ -2162,11 +2162,11 @@ async def get_order_by_payment(payment_id: str) -> dict | None:
     return _as_dict(row)
 
 
-async def unpaid_cispay_orders(hours: int, limit: int) -> list[dict]:
-    """CISPay invoices not credited yet, from the last `hours`: the ones checked longest ago come first."""
+async def unpaid_rollypay_orders(hours: int, limit: int) -> list[dict]:
+    """RollyPay invoices not credited yet, from the last `hours`: the ones checked longest ago come first."""
     rows = await _pool_req().fetch(
         """UPDATE pay_orders SET checked_at = NOW() WHERE order_id IN (
-               SELECT order_id FROM pay_orders WHERE payment_id LIKE 'cis:%' AND status NOT IN ('granted', 'expired', 'mismatch')
+               SELECT order_id FROM pay_orders WHERE payment_id LIKE 'rolly:%' AND status NOT IN ('granted', 'expired', 'mismatch')
                  AND created_at >= NOW() - make_interval(hours => $1)
                ORDER BY checked_at NULLS FIRST, created_at DESC LIMIT $2)
            RETURNING *""",
@@ -2335,7 +2335,7 @@ _STATISTICS_KEYS = ('registered', 'started', 'connected', 'referred', 'devices',
 
 
 def _add_statistics_row(point: dict, row, settings) -> None:
-    """«payments» are paid CISPay/RollyPay invoices and TON payments; «rub» is what they really brought.
+    """«payments» are paid RollyPay/RollyPay invoices and TON payments; «rub» is what they really brought.
     An old RollyPay payment that kept no amount («rub_plan») counts at its plan's price."""
     if row['kind'] == 'rub_plan':
         point['rub'] += settings.topup_rub_for_code(row['code']) * int(row['value'])

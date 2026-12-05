@@ -27,7 +27,7 @@ from app.remnawave import (
 from app.referrals import (
     trial_is_available,
 )
-from app.cispay import CISPayClient
+from app.payment_client import PaymentClient
 from app.notices import notice_text
 from app.texts import rub_text
 
@@ -106,7 +106,7 @@ async def buy_menu(callback: CallbackQuery, rw: RemnawaveClient) -> None:
 
 
 @router.callback_query(F.data.startswith("resume_pay:"))
-async def resume_payment(callback: CallbackQuery, rp: CISPayClient | None) -> None:
+async def resume_payment(callback: CallbackQuery, rp: PaymentClient | None) -> None:
     if not await gate_or_continue(callback):
         return
     await ack(callback)
@@ -126,7 +126,7 @@ async def resume_payment(callback: CallbackQuery, rp: CISPayClient | None) -> No
 
 
 @router.callback_query(F.data.startswith("sbp:"))
-async def quick_sbp(callback: CallbackQuery, rp: CISPayClient | None) -> None:
+async def quick_sbp(callback: CallbackQuery, rp: PaymentClient | None) -> None:
     """«⚡ Оплатить 50 ₽ через СБП» under a money reminder: the invoice right here, without the cabinet."""
     if not await gate_or_continue(callback):
         return

@@ -45,7 +45,8 @@ from app.remnawave import (
     panel_lease_until,
     username_taken,
 )
-from app.cispay import CISPayClient, CISPayError, resolve_payment_method
+from app.payment_client import PaymentClient
+from app.rollypay import resolve_payment_method
 from app.sync import fetch_panel
 from app import webassets
 from app.texts import days_text, minutes_text, rub_text
@@ -676,8 +677,8 @@ async def api_me(request: web.Request) -> web.Response:
     await db.accept_legal_after_notice(telegram_id)
     _hide_legal_later(bot, telegram_id)
     _note_web_ip(request, telegram_id)
-    # Telegram and CISPay calls that do not depend on each other run alongside the panel and database work.
-    side = asyncio.gather(_avatar_url(bot, telegram_id), _autopay_view(telegram_id, request.app.get("rp")))
+    # Telegram and RollyPay calls that do not depend on each other run alongside the panel and database work.
+    side = asyncio.create_task(_avatar_url(bot, telegram_id))
     try:
         return await _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side)
     finally:
@@ -771,7 +772,7 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             }
         )
 
-    photo, ap_view = await side
+    photo = await side
 
     name = " ".join(x for x in [tg_user.first_name, tg_user.last_name] if x) if tg_user else ""
     username = f"@{tg_user.username}" if tg_user and tg_user.username else ""
@@ -912,8 +913,8 @@ async def _api_me_body(request, settings, telegram_id, tg_user, bot, rw, side) -
             "gift_granted": friend_gifts.is_granted(telegram_id, local),
             "devices": devices,
             "trust": trust,
-            "autopay": ap_view,
-            "plus": _plus_view(ap_view),
+            "autopay": None,
+            "plus": None,
             "cases": cases,
             "faq": faq_items(),
             "vpn_apps": public_vpn_apps(),
@@ -1127,7 +1128,7 @@ async def api_invoice(request: web.Request) -> web.Response:
     if pay_method in {"sbp", "card", "crypto"}:
         if not settings.rub_method_ready(pay_method):
             return json_error("Оплата в рублях не настроена")
-        rp: CISPayClient | None = request.app.get("rp")
+        rp: PaymentClient | None = request.app.get("rp")
         if rp is None:
             return json_error("Оплата не настроена")
         from app.quick_pay import create_rub_invoice
@@ -1823,80 +1824,14 @@ async def _notify_payment_failed(bot: Bot, order: dict, event: dict) -> None:
             logger.warning("Сообщение об ошибке оплаты не доставлено: %s", order["order_id"], exc_info=True)
 
 
-async def _autopay_view(telegram_id: int, rp=None) -> dict | None:
-    from app import autopay
-
-    async def check() -> None:
-        try:
-            # «Ждём оплату»: the first payment is fetched from CISPay right away, not only by its webhook.
-            await autopay.check_now(rp, telegram_id)
-        except Exception:
-            logger.warning("Autopay check failed for %s", telegram_id, exc_info=True)
-
-    await _within(_background(check(), f"autopay-{telegram_id}"), None)
-    try:
-        return await autopay.public(telegram_id)
-    except Exception:
-        logger.warning("Autopay view failed for %s", telegram_id, exc_info=True)
-        return None
 
 
-async def api_autopay(request: web.Request) -> web.Response:
-    """Turn автопополнение on: {amount} → the SBP page whose payment tops up and switches it on."""
-    telegram_id, denied = await _require_tg(request)
-    if denied:
-        return denied
-    from app import autopay
-    body = await request.json()
-    try:
-        out = await autopay.start(request.app.get("rp"), telegram_id, int(body.get("amount") or 0))
-    except (TypeError, ValueError) as exc:
-        return json_error(str(exc) or "Некорректная сумма")
-    except CISPayError as exc:
-        logger.warning("Autopay not started for %s: %s", telegram_id, exc)
-        return json_error("Не удалось подключить автопополнение, попробуйте позже", 502)
-    return web.json_response({"ok": True, **out})
 
 
-async def api_autopay_off(request: web.Request) -> web.Response:
-    telegram_id, denied = await _require_tg(request)
-    if denied:
-        return denied
-    from app import autopay
-    try:
-        await autopay.stop(request.app.get("rp"), telegram_id)
-    except (CISPayError, ValueError) as exc:
-        logger.warning("Autopay not stopped for %s: %s", telegram_id, exc)
-        return json_error("Не удалось отключить, попробуйте позже", 502)
-    return web.json_response({"ok": True})
 
 
-async def api_autopay_later(request: web.Request) -> web.Response:
-    telegram_id, denied = await _require_tg(request)
-    if denied:
-        return denied
-    from app import autopay
-    await autopay.decline(telegram_id)
-    return web.json_response({"ok": True})
 
 
-async def api_plus(request: web.Request) -> web.Response:
-    """«Подписка»: автопополнение on the monthly amount → {pay_url}."""
-    telegram_id, denied = await _require_tg(request)
-    if denied:
-        return denied
-    from app import autopay
-    if not autopay.available(telegram_id):
-        return json_error("Подписка недоступна", 403)
-    amount = autopay.monthly_amount(autopay.day_cost(await db.billable_device_count(telegram_id)))
-    try:
-        out = await autopay.start(request.app.get("rp"), telegram_id, amount)
-    except (TypeError, ValueError) as exc:
-        return json_error(str(exc) or "Подписка недоступна")
-    except CISPayError as exc:
-        logger.warning("Subscription not started for %s: %s", telegram_id, exc)
-        return json_error("Не удалось подключить подписку, попробуйте позже", 502)
-    return web.json_response({"ok": True, **out})
 
 
 async def api_case_open(request: web.Request) -> web.Response:
@@ -1985,60 +1920,28 @@ async def node_agent_source(request: web.Request) -> web.Response:
                         headers={"Cache-Control": "no-store"})
 
 
-async def cispay_webhook(request: web.Request) -> web.Response:
-    """CISPay status change: credit on PAID. Signature — hex HMAC-SHA256 of the raw body with CISPAY_API_KEY."""
-    from app.cispay import is_cispay_payment, verify_webhook as verify_cispay
-    settings = get_settings()
-    if not settings.cispay_configured:
-        return web.Response(status=503, text="cispay is not configured")
-    body = await request.read()
-    if not verify_cispay(body, request.headers.get("X-Signature") or "", settings.cispay_api_key):
-        return web.Response(status=403, text="invalid signature")
-    try:
-        event = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return web.Response(status=400, text="invalid json")
-    status = str(event.get("status") or "").upper() if isinstance(event, dict) else ""
-    if isinstance(event, dict) and (event.get("event") or event.get("subscription_id")):
-        # Автопополнение: subscription events and the charges of a subscription (app/autopay.py).
-        if event.get("is_sandbox") and not settings.cispay_test:
-            return web.Response(text="OK")
-        from app import autopay
-        try:
-            if event.get("event"):
-                await autopay.on_event(event, request.app.get("rp"), request.app["bot"])
-                return web.Response(text="OK")
-            if await autopay.on_payment(event, request.app.get("rp"), request.app["rw"], request.app["bot"]):
-                return web.Response(text="OK")
-        except RemnawaveError as exc:
-            logger.exception("Autopay charge not credited: %s", exc)
-            return web.Response(status=500, text="fulfill failed")
-    if not isinstance(event, dict) or event.get("event") or status not in ("PAID", "FAILED"):
-        return web.Response(text="OK")  # Subscriptions, expired and pending invoices need nothing from us.
-    if event.get("is_sandbox") and not settings.cispay_test:
-        logger.warning("CISPay: тестовый платёж %s пропущен (CISPAY_TEST=false)", event.get("order_id"))
-        return web.Response(text="OK")
-    order_id = str(event.get("order_id") or "")
-    order = await db.get_pay_order(order_id) if order_id else None
-    if not order and event.get("id"):
-        order = await db.get_order_by_payment("cis:" + str(event["id"]))
-    if not order or not is_cispay_payment(order.get("payment_id")):
-        logger.warning("CISPay webhook: unknown order %s / %s", order_id, event.get("id"))
-        return web.Response(text="OK")
-    if order["status"] == "granted":
-        return web.Response(text="OK")
-    if status == "FAILED":
-        await _notify_payment_failed(request.app["bot"], order, event)
-        return web.Response(text="OK")
+async def rollypay_webhook(request: web.Request) -> web.Response:
+    from app.rollypay import verify_webhook
     from app.billing import refuse_short_payment
-    if await refuse_short_payment(order, event, request.app["bot"]):
+    settings = get_settings()
+    body = await request.read()
+    if not verify_webhook(body, request.headers.get("X-Timestamp", ""),
+                          request.headers.get("X-Signature", ""), settings.rollypay_signing_secret):
+        return web.Response(status=403)
+    event = json.loads(body)
+    if event.get("event_type") != "payment.paid" or event.get("status") != "paid":
         return web.Response(text="OK")
-    try:
-        await fulfill_pay_order(order["order_id"], request.app["rw"], bot=request.app["bot"])
-    except RemnawaveError as exc:
-        logger.exception("CISPay fulfill failed: %s", exc)
-        return web.Response(status=500, text="fulfill failed")
+    payment_id = "rolly:" + str(event.get("payment_id", ""))
+    order = await db.get_order_by_payment(payment_id)
+    if not order or order["order_id"] != event.get("order_id"):
+        return web.Response(status=409)
+    if order["status"] != "granted":
+        payment = await request.app["rp"].get_payment(payment_id)
+        if payment.get("status") == "paid" and not await refuse_short_payment(order, payment, request.app["bot"]):
+            await fulfill_pay_order(order["order_id"], request.app["rw"], bot=request.app["bot"])
     return web.Response(text="OK")
+
+
 
 
 # Request bodies: small by default, so anyone on the internet cannot make the bot hold a big body in memory.
@@ -2078,13 +1981,12 @@ def build_web_app() -> web.Application:
     app = web.Application(client_max_size=BODY_LIMIT_ADMIN, middlewares=[body_limit_middleware, admin_activity_middleware,
                                                                          webassets.cache_middleware])
     app.router.add_get("/health", health)
-    app.router.add_post("/webhooks/cispay", cispay_webhook)
     app.router.add_get("/webhooks/node-logs/watch", node_logs_watch)
     app.router.add_post("/webhooks/node-logs", node_logs_ingest)
     app.router.add_get("/node-agent/install.sh", node_agent_install)
     app.router.add_get("/node-agent/agent.py", node_agent_source)
-    # The CISPay shop may still point at the address of the old cashier (RollyPay): the same handler, same signature check.
-    app.router.add_post("/webhooks/rollypay", cispay_webhook)
+    # The RollyPay shop may still point at the address of the old cashier (RollyPay): the same handler, same signature check.
+    app.router.add_post("/webhooks/rollypay", rollypay_webhook)
     if settings.webapp_enabled:
         app.router.add_get("/", index)
         app.router.add_get("/qrcode.min.js", webapp_qrcode)
@@ -2106,11 +2008,6 @@ def build_web_app() -> web.Application:
         app.router.add_post("/api/frog-event", api_frog_event)
         app.router.add_post("/api/invitation-card-event", api_invitation_card_event)
         app.router.add_post("/api/invoice", api_invoice)
-        app.router.add_post("/api/autopay", api_autopay)
-        app.router.add_post("/api/autopay/off", api_autopay_off)
-        app.router.add_post("/api/autopay/later", api_autopay_later)
-        app.router.add_post("/api/plus", api_plus)
-        app.router.add_post("/api/plus/off", api_autopay_off)
         app.router.add_post("/api/case/open", api_case_open)
         app.router.add_post("/api/case/skin", api_case_skin)
         app.router.add_post("/api/case/gift-seen", api_case_gift_seen)
@@ -2152,7 +2049,7 @@ def build_web_app() -> web.Application:
     return app
 
 
-async def start_http(bot: Bot, rw: RemnawaveClient, rp: CISPayClient | None) -> web.AppRunner:
+async def start_http(bot: Bot, rw: RemnawaveClient, rp: PaymentClient | None) -> web.AppRunner:
     settings = get_settings()
     app = build_web_app()
     app["bot"] = bot

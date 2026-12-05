@@ -74,8 +74,7 @@ async def _notify_empty(bot: Bot | None, tg_id: int, price: int, warned: set[int
     if not await db.nudge_delivery_allowed(tg_id, "low_balance"):
         return
     if await db.claim_low_balance_notice(tg_id):
-        from app.autopay import offer_ok
-        from app.balance_notifications import balance_keyboard, with_autopay
+        from app.balance_notifications import balance_keyboard
         from app import trial_week
         body = await trial_week.ended_text(tg_id) or notice_text("low_balance", price=rub_text(price))
         from app.trust import promise_available
@@ -85,7 +84,7 @@ async def _notify_empty(bot: Bot | None, tg_id: int, price: int, warned: set[int
             body = f"{body}\n\n{notice_text('low_balance_browser')}"
         try:
             from app.quick_pay import with_sbp
-            markup = with_autopay(balance_keyboard(promise=promise, browser=browser), await offer_ok(tg_id))
+            markup = balance_keyboard(promise=promise, browser=browser)
             await send_reminder(bot, tg_id, body, kind="low_balance", title="Мало баланса",
                                 reply_markup=with_sbp(markup, tg_id), preserve=True)
             await db.log_bot_message(
@@ -114,13 +113,6 @@ GRACE_NOTE = "Подписка: VPN не выключился, сутки без
 TRIAL_NOTE = "Пробная неделя, сутки без списания"
 
 
-async def _subscription_grace(tg_id: int) -> bool:
-    try:
-        from app.autopay import grace
-        return await grace(tg_id)
-    except Exception:
-        logger.warning("Подписка: не проверили отсрочку для %s", tg_id, exc_info=True)
-        return False
 
 
 async def _bill_due_device(
@@ -198,8 +190,6 @@ async def _bill_due_device(
                 note="Панель не продлила, деньги вернули",
             )
             return "error"
-    if await _subscription_grace(tg_id):
-        return await _bill_due_device(rw, bot, item, price, True, warned, source=source, pause_note=GRACE_NOTE)
     from app import debt_day
     if await debt_day.take(tg_id, price) is not None:
         # «Сутки в долг»: the day is lent once, so the second pass charges it (or switches off if it cannot).
@@ -559,7 +549,7 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
                 user_paused = paused or any(bool(item.get("billing_paused")) for item in devices)
                 ext, dis = await _decide_user_devices(devices, price, user_paused)
                 off = [item for item in dis if not item.get("reenable")]
-                if off and not user_paused and not await _subscription_grace(tg_id):
+                if off and not user_paused:
                     from app import debt_day
                     lend = price * len(off)
                     if await debt_day.take(tg_id, lend) is not None:
@@ -570,10 +560,6 @@ async def charge_due_devices(rw: RemnawaveClient, bot: Bot | None = None) -> Non
                         if more:
                             debts.append((tg_id, lend))
                 kept: list[dict] = []
-                if dis and any(not item.get("reenable") for item in dis) and await _subscription_grace(tg_id):
-                    # «Подписка»: around the monthly charge the VPN stays on even when the balance is empty.
-                    kept = [item for item in dis if not item.get("reenable")]
-                    dis = [item for item in dis if item.get("reenable")]
                 return ext, dis, user_paused, kept
 
         debts: list[tuple[int, int]] = []

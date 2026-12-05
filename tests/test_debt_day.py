@@ -39,7 +39,6 @@ class DebtDayTest(unittest.IsolatedAsyncioTestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(balance, "get_settings", return_value=self.settings))
             stack.enter_context(patch.object(balance, "_sync_router_slots", AsyncMock()))
-            stack.enter_context(patch.object(balance, "_subscription_grace", AsyncMock(return_value=False)))
             stack.enter_context(patch.object(db, "devices_due_for_billing", AsyncMock(return_value=rows)))
             stack.enter_context(patch.object(db, "devices_to_retry_disable", AsyncMock(return_value=[])))
             stack.enter_context(patch.object(db, "devices_to_reenable", AsyncMock(return_value=[])))

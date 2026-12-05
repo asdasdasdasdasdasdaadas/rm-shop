@@ -1189,7 +1189,7 @@ button.adm-act-who:hover b { color: var(--primary); }
 .adm-pay-provider small { display: block; font-size: 12px; color: var(--muted-foreground); }
 .adm-pay-prov { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: #fff; flex-shrink: 0; }
 .adm-pay-prov svg { width: 15px; height: 15px; }
-.adm-pay-prov.cispay { background: #2f6fed; }
+.adm-pay-prov.legacy { background: #2f6fed; }
 .adm-pay-prov.rollypay { background: #8e8e93; }
 .adm-pay-prov.stars { background: #f5a623; }
 .adm-pay-prov.ton { background: #0098ea; }

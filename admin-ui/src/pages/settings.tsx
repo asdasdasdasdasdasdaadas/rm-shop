@@ -64,22 +64,6 @@ const groups: Group[] = [
       { key: "balance_topup_min", label: "Минимальное пополнение", unit: "₽", type: "number", min: 1 },
       { key: "balance_topup_step", label: "Шаг выбора суммы", unit: "₽", type: "number", min: 1 },
       {
-        key: "autopay_enabled",
-        label: "Автопополнение через СБП",
-        type: "switch",
-        hint: "«Подписка» в кабинете: раз в 30 дней CISPay сам кладёт сумму на баланс через СБП. Пока выключено, её видят только админы — для проверки.",
-      },
-      {
-        key: "autopay_grace_days",
-        label: "Подписка: VPN не выключается",
-        unit: "дней",
-        type: "number",
-        min: 0,
-        max: 14,
-        parent: "autopay_enabled",
-        hint: "Сколько дней у подписчика VPN работает в минус, если баланс кончился или банк не провёл списание. У подписчиков нет напоминаний «баланс на исходе» и обещанного платежа.",
-      },
-      {
         key: "cabinet_price_enabled",
         label: "Цена под балансом в кабинете",
         type: "switch",
@@ -1639,34 +1623,19 @@ function SharingCheck() {
 }
 
 const FEE_METHODS: [string, string, string][] = [
-  ["sbp", "СБП", "CISPay. Автопополнения тоже идут по этой ставке."],
-  ["card", "Карта", "CISPay."],
-  ["crypto", "Криптовалюта", "CISPay."],
+  ["sbp", "СБП", "RollyPay. Автопополнения тоже идут по этой ставке."],
+  ["card", "Карта", "RollyPay."],
+  ["crypto", "Криптовалюта", "RollyPay."],
   ["stars", "Telegram Stars", "Telegram оставляет себе часть, а звёзды выводятся через Fragment в TON."],
   ["ton", "TON", "Сеть почти ничего не берёт; укажите, сколько теряете при обмене TON в рубли."],
 ];
 
 /** «Комиссии платёжных систем»: percent and fixed sum per way to pay; for Stars, the rubles one Star brings. */
 function FeesEditor({ value, onChange }: { value: Data; onChange: (v: Data) => void }) {
-  const [loading, setLoading] = useState(false);
   const item = (key: string): Data => ({ percent: 0, fixed_rub: 0, star_rub: 0, ...(value[key] || {}) });
   const set = (key: string, field: string, raw: string) =>
     // The text as typed («1.» on the way to «1.25»); the server turns it into a number on save.
     onChange({ ...value, [key]: { ...item(key), [field]: raw } });
-  const fromCispay = async () => {
-    setLoading(true);
-    try {
-      const res = await api("finance/fees/cispay");
-      const next = { ...value };
-      for (const [key, pct] of Object.entries(res.rates as Record<string, number>)) next[key] = { ...item(key), percent: pct };
-      onChange(next);
-      toast.success("Ставки CISPay подставлены. Проверьте и сохраните.");
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
   const example = (key: string) => {
     const c = item(key);
     const sum = 500;
@@ -1678,11 +1647,7 @@ function FeesEditor({ value, onChange }: { value: Data; onChange: (v: Data) => v
     <Panel
       title="Комиссии платёжных систем"
       description="Сколько оставляет себе каждый способ оплаты. По этим ставкам «Финансы» показывают, сколько денег дошло на самом деле. Ставки применяются ко всем оплатам, старым тоже; на клиентов и цены они не влияют."
-      action={
-        <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void fromCispay()}>
-          {loading ? "Загружаю…" : "Взять ставки из CISPay"}
-        </Button>
-      }
+
     >
       <div className="adm-set-card">
         {FEE_METHODS.map(([key, title, hint]) => {

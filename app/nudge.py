@@ -14,7 +14,7 @@ from app.keyboards import onboarding_keyboard, payment_nudge_keyboard
 from app.notices import notice_text
 from app.referral_terms import referral_terms
 from app.reminder_tracking import send_reminder
-from app.cispay import payment_is_paid
+from app.rollypay import payment_is_paid
 from app.texts import days_text
 from app.tg_err import fail_extra
 
@@ -125,13 +125,6 @@ def gift_ending_text() -> str:
     return notice_text("gift_ending_nudge", min=minimum, days=days_text(max(1, minimum // price)))
 
 
-async def _subscribed(telegram_id: int) -> bool:
-    try:
-        from app.autopay import subscribed
-        return await subscribed(telegram_id)
-    except Exception:
-        logger.warning("Подписка: не проверили для %s", telegram_id, exc_info=True)
-        return False
 
 
 async def send_due_trial_end_nudges(
@@ -162,8 +155,6 @@ async def send_due_trial_end_nudges(
                 if not (row.get("paid") and row.get("balance_warn3_at") is None and balance > price * count):
                     continue
                 stage = 3
-        if await _subscribed(telegram_id):
-            continue   # «Подписка»: the monthly charge tops the balance up, no «баланс на исходе»
         if not await db.nudge_delivery_allowed(telegram_id, "nudge_trial_end"):
             continue
         if not await db.claim_balance_ending_notice(telegram_id, settings.vpn_day_price_rub, stage=stage):
@@ -191,10 +182,6 @@ async def send_due_trial_end_nudges(
             if promise and not any(
                     (b if isinstance(b, str) else b.get("action")) == "promise" for b in button_ids):
                 reply = with_promise(reply, True)
-        if not gift:
-            from app.autopay import offer_ok
-            from app.balance_notifications import with_autopay
-            reply = with_autopay(reply, await offer_ok(telegram_id))
         ok = await _deliver(
             bot, kind="nudge_trial_end", telegram_id=telegram_id, first_name=row.get("first_name"),
             title="Подарок заканчивается" if gift else "Баланс заканчивается", body=text, reply_markup=reply, extra=None, preserve=keep,

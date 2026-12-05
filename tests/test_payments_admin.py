@@ -1,4 +1,4 @@
-"""«Финансы → Платежи» (app/payments_admin.py): CISPay, RollyPay, Stars and TON in one list, paid or not.
+"""«Финансы → Платежи» (app/payments_admin.py): архивная касса, RollyPay, Stars and TON in one list, paid or not.
 The database tests need TEST_DATABASE_URL (a disposable database)."""
 import json
 import os
@@ -77,7 +77,7 @@ class PaymentsListTest(unittest.IsolatedAsyncioTestCase):
                 await payments_admin.listing(**bad)
 
     async def test_endpoints(self):
-        r = await admin.api_orders(make_mocked_request("GET", "/admin/api/orders?status=paid&provider=cispay"))
+        r = await admin.api_orders(make_mocked_request("GET", "/admin/api/orders?status=paid&provider=legacy"))
         self.assertEqual(json.loads(r.text)["total"], 1)  # the old RollyPay payment is its own provider
         r = await admin.api_orders(make_mocked_request("GET", "/admin/api/orders?status=nope"))
         self.assertEqual(r.status, 400)

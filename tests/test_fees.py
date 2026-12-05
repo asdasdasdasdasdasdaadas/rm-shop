@@ -37,11 +37,6 @@ class FeesTest(unittest.TestCase):
         self.assertEqual(fees.method_of("RUB", None), "sbp")  # old orders had no method: SBP was the only one
         self.assertEqual((fees.method_of("XTR", None), fees.method_of("TON", None)), ("stars", "ton"))
 
-    def test_cispay_rates(self):
-        caps = {"payment_methods": [{"payment_method": "SBP", "system_fee_percent": 350},
-                                    {"payment_method": "CARD", "system_fee_percent": 600}, {"payment_method": "QR"}]}
-        self.assertEqual(fees.from_cispay(caps), {"sbp": 3.5, "card": 6.0})
-
     def test_saved_with_the_shop_settings(self):
         body = {**shop_config.snapshot()["values"], "payment_fees": {"sbp": {"percent": 2}}}
         with patch("app.live.verify_live_chat", return_value=None):

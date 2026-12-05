@@ -2081,7 +2081,7 @@
   };
 
   // ---------- автопополнение (app/autopay.py, docs/autopay/autopay-final.html) ----------
-  // CISPay subscriptions: SBP only, CISPay charges on its own schedule. No pause, no «skip once», no amount change.
+  // RollyPay subscriptions: SBP only, RollyPay charges on its own schedule. No pause, no «skip once», no amount change.
   const apOn = () => Boolean(me.autopay && me.autopay.status === "active");
   const apNext = () => parseDate((me.autopay || {}).next_charge_at);
   const apPeriod = () => Number((me.autopay || {}).period_days) || 30;
@@ -2600,6 +2600,7 @@
   // Payment screens are purchase-intent signals in the admin «Лиды» (the server keeps one per 10 minutes).
   const INTENT_SCREENS = new Set(["topup", "method", "paychoice", "plus", "autopay", "promise"]);
   function go(key, params = {}, dir = "f") {
+    if (["plus", "paychoice", "autopay"].includes(key)) key = "topup";
     if (!SCR[key]) return;
     if (sheetEl) { sheetEl.remove(); sheetEl = null; }
     stopScreen();
@@ -2855,7 +2856,7 @@
       if (amountOk(amount)) { pay.amount = amount; pay.custom = false; }
       go("topup");
     },
-    // Screen 19: switching off also removes the SBP binding at CISPay, so it is the one place that asks.
+    // Screen 19: switching off also removes the SBP binding at RollyPay, so it is the one place that asks.
     async apOff(b) {
       if (!(await confirmAsk("Отключить автопополнение? Привязку СБП удалим, больше ничего не спишем. Баланс и VPN останутся как есть. Чтобы включить снова, понадобится новая оплата через СБП."))) return;
       b.classList.add("dim");

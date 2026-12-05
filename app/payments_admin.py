@@ -1,4 +1,4 @@
-"""«Финансы → Платежи»: every invoice and payment in one table — CISPay (and the older RollyPay) in rubles,
+"""«Финансы → Платежи»: every invoice and payment in one table — архивная касса (and the older RollyPay) in rubles,
 Telegram Stars and TON — paid or not. Unpaid invoices are kept: they show who tried to pay and failed."""
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ from app.billing import RECONCILE_HOURS
 from app.config import get_settings
 
 STATES = {"paid": "Оплачен", "pending": "Ожидает оплаты", "cancelled": "Отменён", "error": "Ошибка"}
-PROVIDERS = {"cispay": "CISPay", "rollypay": "RollyPay", "stars": "Telegram Stars", "ton": "TON"}
+PROVIDERS = {"legacy": "Архивная касса", "rollypay": "RollyPay", "stars": "Telegram Stars", "ton": "TON"}
 SORTS = {"date_desc": "p.created_at DESC, p.key DESC", "date_asc": "p.created_at ASC, p.key ASC",
          "amount_desc": "p.rub DESC NULLS LAST, p.created_at DESC", "amount_asc": "p.rub ASC NULLS LAST, p.created_at DESC"}
 
 # One row per invoice or payment. `state` is the panel's status; `raw_status` is what the table itself holds.
-# A CISPay invoice nobody paid stays «created» until the reconcile pass hears «expired» from CISPay; the pass
+# A архивная касса invoice nobody paid stays «created» until the reconcile pass hears «expired» from архивная касса; the pass
 # only asks about the last RECONCILE_HOURS, so an older one that is still «created» was simply left.
 ROWS_SQL = f"""
 SELECT 'order:' || o.order_id AS key, o.order_id AS ref,
-    CASE WHEN o.payment_id LIKE 'cis:%' OR o.payment_id IS NULL THEN 'cispay' ELSE 'rollypay' END AS provider,
+    CASE WHEN o.payment_id LIKE 'cis:%' OR o.payment_id IS NULL THEN 'legacy' ELSE 'rollypay' END AS provider,
     o.telegram_id, o.created_at, o.paid_at, 'RUB' AS currency,
     COALESCE(r.amount, o.amount_kop / 100.0)::float AS native, COALESCE(r.amount, o.amount_kop / 100.0)::float AS rub,
     o.plan_code, o.method, o.payment_id AS provider_ref, o.pay_url, o.status AS raw_status,
@@ -104,7 +104,7 @@ def method_label(row: dict) -> str:
     if row["provider"] in ("stars", "ton"):
         return PROVIDERS[row["provider"]]
     m = str(row.get("method") or "").lower()
-    return fees.METHODS.get(m, "") if m in fees.CISPAY_METHODS else ""
+    return fees.METHODS.get(m, "") if m in fees.RUB_METHODS else ""
 
 
 def shape(row: dict, settings: Any, rates: dict) -> dict:

@@ -3,7 +3,7 @@
 People: everyone, banned, invited (and today's); with VPN access now — paid, free, trial; without it — and of those,
 who paid before (просрочено). Access is the billing's own rule (db.access_predicates).
 
-Money: every way to pay in rubles (app/revenue.EVENTS_SQL: CISPay, Stars by the plan price, TON by credited rubles),
+Money: every way to pay in rubles (app/revenue.EVENTS_SQL: RollyPay, Stars by the plan price, TON by credited rubles),
 each with its fee (app/fees.py). MRR is the last 30 days. A chosen period is shown by day, week, month or year and
 compared with the same stretch right before it; the days are Moscow days.
 """

@@ -127,7 +127,7 @@ def admin_pay_methods() -> list[dict[str, Any]]:
         available = method_available(method_id, settings)
         hint = ""
         if method_id in {"sbp", "card", "crypto"} and not available:
-            hint = "Нужны ключи CISPay (CISPAY_SHOP_ID, CISPAY_API_KEY) и способ в CISPAY_METHODS"
+            hint = "Нужны ROLLYPAY_API_KEY и ROLLYPAY_SIGNING_SECRET"
         if method_id == "ton" and not available:
             hint = "Включите оплату в Gram (TON) в настройках — пока её видят только админы"
         out.append(

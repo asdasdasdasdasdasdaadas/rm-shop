@@ -14,11 +14,11 @@ from app.config import shop_overlay
 METHODS: dict[str, str] = {
     "sbp": "СБП",
     "card": "Карта",
-    "crypto": "Криптовалюта (CISPay)",
+    "crypto": "Криптовалюта (RollyPay)",
     "stars": "Telegram Stars",
     "ton": "TON",
 }
-CISPAY_METHODS = ("sbp", "card", "crypto")
+RUB_METHODS = ("sbp", "card", "crypto")
 EMPTY = {"percent": 0.0, "fixed_rub": 0.0, "star_rub": 0.0}
 
 
@@ -66,7 +66,7 @@ def method_of(currency: str, method: str | None) -> str:
     if currency == "TON":
         return "ton"
     m = (method or "sbp").strip().lower()
-    return m if m in CISPAY_METHODS else "sbp"
+    return m if m in RUB_METHODS else "sbp"
 
 
 def fee_rub(rub: float, method: str, stars: float | None = None, r: dict | None = None) -> float:
@@ -109,14 +109,4 @@ def summary(events: list[dict]) -> list[dict]:
         out.append({"method": key, "label": title, "payments": len(mine), "gross": round(gross, 2),
                     "fee": round(fee, 2), "net": round(gross - fee, 2),
                     "share": round(fee * 100 / gross, 1) if gross else None})
-    return out
-
-
-def from_cispay(capabilities: dict) -> dict[str, float]:
-    """Percent per CISPay method from /capabilities (system_fee_percent is in hundredths of a percent)."""
-    out = {}
-    for item in capabilities.get("payment_methods") or []:
-        key = str(item.get("payment_method") or "").strip().lower()
-        if key in CISPAY_METHODS and item.get("system_fee_percent") is not None:
-            out[key] = round(int(item.get("system_fee_percent") or 0) / 100, 2)
     return out
